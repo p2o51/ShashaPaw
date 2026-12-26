@@ -17,11 +17,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.gpo.shashapaw.core.bridge.ShashaRepository
 import com.gpo.shashapaw.navigation.ShashaNavHost
 import com.gpo.shashapaw.ui.components.ExpressivePageBackground
 import com.gpo.shashapaw.ui.components.LocalSnackbarHost
@@ -39,6 +41,9 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         setContent {
+            LaunchedEffect(Unit) {
+                ShashaRepository.refreshAll(applicationContext)
+            }
             PawTheme {
                 val snackbar = remember { SnackbarHostState() }
                 val rootScope = rememberCoroutineScope()

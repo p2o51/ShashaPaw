@@ -127,7 +127,7 @@ private fun WideShell(
     onSelectTab: (MainTab) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    CompositionLocalProvider(LocalBottomBarInset provides 16.dp) {
+    CompositionLocalProvider(LocalBottomBarInset provides 0.dp) {
         Row(Modifier.fillMaxSize()) {
             PawNavigationRail(
                 activeTab = activeTab,

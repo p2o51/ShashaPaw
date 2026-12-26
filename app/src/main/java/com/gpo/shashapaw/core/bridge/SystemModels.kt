@@ -6,13 +6,17 @@ enum class LeftPageMode(val label: String) {
     None("关闭"),
 }
 
-enum class RefreshTier(val label: String) {
-    Auto("自动"),
-    Hz60("60 Hz"),
-    Hz90("90 Hz"),
-    Hz120("120 Hz"),
-    Hz144("144 Hz"),
-    Hz165("165 Hz"),
+enum class RefreshTier(val code: Int, val label: String, val shortLabel: String) {
+    Auto(0, "自动", "自动"),
+    Hz60(1, "60 Hz", "60"),
+    Hz90(2, "90 Hz", "90"),
+    Hz120(3, "120 Hz", "120"),
+    Hz144(4, "144+ Hz", "144+"),
+    ;
+
+    companion object {
+        fun fromCode(code: Int): RefreshTier = entries.firstOrNull { it.code == code } ?: Auto
+    }
 }
 
 enum class SystemGroup(val title: String, val summary: String) {
@@ -30,6 +34,14 @@ enum class HardwareGroup(val title: String, val summary: String) {
     PerformancePeripherals("性能与外设", "GPU 频率、Wi-Fi 低延迟与手柄"),
 }
 
+data class KsuModuleState(
+    val id: String,
+    val name: String,
+    val version: String,
+    val enabled: Boolean,
+    val pendingReboot: Boolean = false,
+)
+
 data class DeviceEnvironment(
     val model: String,
     val buildDisplay: String,
@@ -38,19 +50,26 @@ data class DeviceEnvironment(
     val ksuVersion: String,
     val vectorActive: Boolean,
     val widevineLevel: String,
-    val discoverAttached: Boolean,
-    val crashGuardArmed: Boolean,
-    val activeFontModule: String,
+    val discoverStatus: String,
+    val crashGuardPaused: Boolean,
     val activeGeoTz: String,
-)
+    val modules: List<KsuModuleState> = emptyList(),
+    val loading: Boolean = false,
+    val lastError: String? = null,
+) {
+    val discoverAttached: Boolean get() = discoverStatus == "attached"
+    fun module(id: String): KsuModuleState? = modules.firstOrNull { it.id == id }
+}
 
 data class SystemConfigState(
     val leftPage: LeftPageMode = LeftPageMode.Google,
-    val panelWidgets: Boolean = true,
-    val tabletGrid: Boolean = true,
-    val dockSearchIcon: Boolean = false,
+    val panelWidgets: Boolean = false,
+    val tabletGrid: Boolean = false,
+    val dockSearchIcon: Boolean = true,
     val circleToSearch: Boolean = true,
     val wakeVoice: Boolean = true,
+    val cornerAssist: Boolean = true,
+    val powerKeyAssist: Boolean = true,
     val protectGoogleApps: Boolean = true,
     val spoofGlobal: Boolean = true,
     val googleSettingsEntry: Boolean = true,
@@ -58,31 +77,31 @@ data class SystemConfigState(
     val googlePlayMarket: Boolean = true,
     val nativeFilePicker: Boolean = true,
     val pushWakeClosedApps: Boolean = true,
-    val relaxMemoryTrim: Boolean = true,
-    val keepServicesClearAll: Boolean = true,
-    val hideRoot: Boolean = true,
+    val relaxMemoryTrim: Boolean = false,
+    val keepServicesClearAll: Boolean = false,
+    val hideRoot: Boolean = false,
     val blockOta: Boolean = false,
     val themeStoreUnlock: Boolean = false,
     val trustedWifiUnlock: Boolean = false,
-    val settingsEntry: Boolean = true,
+    val settingsEntry: Boolean = false,
     val koreanOverlay: Boolean = false,
 )
 
 data class HardwareConfigState(
-    val penLowLatencyCount: Int = 2,
+    val penApps: Set<String> = emptySet(),
+    val penBoost: Boolean = true,
     val netflixHdr: Boolean = false,
-    val fontWeight: Int = 400,
     val codecSsc: Boolean = true,
     val codecL2hc: Boolean = true,
-    val lhdcWhitelistCount: Int = 0,
-    val customEarbudArt: Boolean = true,
+    val customEarbudArt: Boolean = false,
     val btPhoneLink: Boolean = false,
-    val powerMenuSoftReboot: Boolean = true,
-    val powerDoubleTapApp: String = "未设置",
-    val mediaVolumeCustom: Boolean = false,
-    val blockVolumeUp: Boolean = false,
-    val gpuFloorPreset: String = "系统自动",
-    val gpuIfpcEnabled: Boolean = true,
+    val powerMenuSoftReboot: Boolean = false,
+    val powerDoubleTap: Boolean = false,
+    val powerDoubleTapApp: String = "",
+    val gpuBootId: String = "",
+    val gpuFloorMhz: Int = -1,
+    val gpuAvailableMhz: List<Int> = emptyList(),
+    val gpuIfpcEnabled: Boolean? = null,
     val wifiLowLatency: Boolean = false,
 )
 
@@ -90,11 +109,24 @@ data class AppPolicyEntry(
     val packageName: String,
     val label: String,
     val refreshTier: RefreshTier = RefreshTier.Auto,
-    val lowLatencyAudio: Boolean = false,
     val keepAlive: Boolean = false,
     val hideRoot: Boolean = false,
-    val notificationHealthy: Boolean = true,
+    val penLowLatency: Boolean = false,
 ) {
     val isCustomized: Boolean
-        get() = refreshTier != RefreshTier.Auto || lowLatencyAudio || keepAlive || hideRoot
+        get() = refreshTier != RefreshTier.Auto || keepAlive || hideRoot || penLowLatency
 }
+
+data class AppNotificationDiag(
+    val packageName: String,
+    val notificationsEnabled: Boolean,
+    val batteryUnrestricted: Boolean,
+    val backgroundAllowed: Boolean,
+    val details: String,
+)
+
+data class DiagnosticsSnapshot(
+    val summary: String,
+    val mounts: String,
+    val vectorLogTail: String,
+)

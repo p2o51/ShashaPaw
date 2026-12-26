@@ -1,5 +1,7 @@
 package com.gpo.shashapaw.feature.system
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -27,13 +29,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gpo.shashapaw.core.bridge.LeftPageMode
 import com.gpo.shashapaw.core.bridge.ShashaRepository
@@ -48,11 +53,13 @@ import com.gpo.shashapaw.ui.components.SettingToggleRow
 import com.gpo.shashapaw.ui.components.SettingValueRow
 import com.gpo.shashapaw.ui.components.WidthClass
 import com.gpo.shashapaw.ui.components.readingWidth
+import com.gpo.shashapaw.ui.components.rememberToast
 import com.gpo.shashapaw.ui.components.seam.seamViewport
 import com.gpo.shashapaw.ui.theme.YoinContainerShapes
 import com.gpo.shashapaw.ui.theme.YoinMotion
 import com.gpo.shashapaw.ui.theme.rememberRichHaptics
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.launch
 
 @Composable
 fun SystemScreen(
@@ -92,7 +99,6 @@ fun SystemScreen(
                     .readingWidth(contentMax)
                     .padding(
                         top = innerPadding.calculateTopPadding() + 8.dp,
-                        bottom = bottomInset + 16.dp,
                         start = 16.dp,
                         end = 16.dp,
                     ),
@@ -117,7 +123,7 @@ fun SystemScreen(
                     LazyColumn(
                         state = detailState,
                         modifier = Modifier.fillMaxSize().seamViewport(detailState),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                        contentPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding() + 24.dp),
                     ) {
                         item {
                             SystemGroupDetail(group = group, state = state, geoTz = env.activeGeoTz, firstTopPadding = 0.dp)
@@ -134,7 +140,7 @@ fun SystemScreen(
                     .seamViewport(listState, topChrome = innerPadding.calculateTopPadding()),
                 contentPadding = PaddingValues(
                     top = innerPadding.calculateTopPadding() + 8.dp,
-                    bottom = bottomInset + 24.dp,
+                    bottom = innerPadding.calculateBottomPadding() + bottomInset + 24.dp,
                     start = 16.dp,
                     end = 16.dp,
                 ),
@@ -206,31 +212,79 @@ private fun SystemGroupDetail(
     group: SystemGroup,
     state: SystemConfigState,
     geoTz: String,
-    firstTopPadding: androidx.compose.ui.unit.Dp = 20.dp,
+    firstTopPadding: Dp = 20.dp,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val toast = rememberToast()
+
+    fun toggleProp(
+        prop: String,
+        value: Boolean,
+        emptyOnOff: Boolean = true,
+        restartPkg: String? = null,
+        extra: String? = null,
+        hint: String = "已更新",
+        applyLocal: (SystemConfigState, Boolean) -> SystemConfigState,
+    ) {
+        val prev = !value
+        scope.launch {
+            ShashaRepository.setPropSwitch(
+                prop = prop,
+                enabled = value,
+                emptyOnOff = emptyOnOff,
+                restartPackage = restartPkg,
+                extraCommand = extra,
+                optimistic = { ShashaRepository.updateSystemLocal { applyLocal(it, value) } },
+                rollback = { ShashaRepository.updateSystemLocal { applyLocal(it, prev) } },
+            ).onSuccess { toast(hint) }
+                .onFailure { toast(it.message ?: "写入失败") }
+        }
+    }
+
     when (group) {
         SystemGroup.Launcher -> {
             SectionBlock("桌面与负一屏", topPadding = firstTopPadding) {
                 ConnectedChoiceGroup(
                     options = LeftPageMode.entries.map { it to it.label },
                     selected = state.leftPage,
-                    onSelect = { mode -> ShashaRepository.updateSystem { it.copy(leftPage = mode) } },
+                    onSelect = { mode ->
+                        scope.launch {
+                            ShashaRepository.setLeftPage(mode)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "切换失败") }
+                        }
+                    },
                 )
                 SettingToggleRow(
                     title = "负一屏添加应用小组件",
                     checked = state.panelWidgets,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(panelWidgets = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.widgets", v, restartPkg = "com.coloros.assistantscreen", hint = "已更新并重启负一屏") { s, x ->
+                            s.copy(panelWidgets = x)
+                        }
+                    },
                 )
                 SettingToggleRow(
                     title = "平板桌面网格",
                     badge = "最高 10×6",
                     checked = state.tabletGrid,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(tabletGrid = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.grid", v, restartPkg = "com.android.launcher", hint = "已更新并重启桌面") { s, x ->
+                            s.copy(tabletGrid = x)
+                        }
+                    },
                 )
                 SettingToggleRow(
                     title = "任务栏应用搜索图标",
                     checked = state.dockSearchIcon,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(dockSearchIcon = v) } },
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setDockSearchIcon(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "写入失败") }
+                        }
+                    },
                 )
             }
         }
@@ -239,44 +293,86 @@ private fun SystemGroupDetail(
             SectionBlock("Google 与国行解除", topPadding = firstTopPadding) {
                 SettingToggleRow(
                     title = "Circle to Search",
-                    badge = "画圈搜索",
+                    badge = "画圈搜索（开启需软重启）",
                     checked = state.circleToSearch,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(circleToSearch = v) } },
+                    onCheckedChange = { v ->
+                        val opMode = if (v) "allow" else "default"
+                        toggleProp(
+                            prop = "persist.spectrum.google.cts",
+                            value = v,
+                            emptyOnOff = false,
+                            extra = "cmd appops set com.google.android.googlequicksearchbox SYSTEM_APPLICATION_OVERLAY $opMode",
+                            hint = if (v) "已开启，软重启生效" else "已关闭",
+                        ) { s, x -> s.copy(circleToSearch = x) }
+                    },
                     icon = YoinSymbols.Search,
                 )
                 SettingToggleRow(
-                    title = "唤醒语音助手",
-                    badge = "底角斜滑 / 息屏唤醒",
-                    checked = state.wakeVoice,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(wakeVoice = v) } },
+                    title = "底角斜滑唤醒助手",
+                    checked = state.cornerAssist,
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.google.cornerassist", v, emptyOnOff = false, hint = "已更新（软重启生效）") { s, x ->
+                            s.copy(cornerAssist = x)
+                        }
+                    },
+                )
+                SettingToggleRow(
+                    title = "长按电源键唤起助手",
+                    checked = state.powerKeyAssist,
+                    onCheckedChange = { v ->
+                        val extra = if (v) "settings put secure speech_assist_power_wakeup 1" else null
+                        toggleProp("persist.spectrum.google.powerkey", v, emptyOnOff = false, extra = extra, hint = "已更新（软重启生效）") { s, x ->
+                            s.copy(powerKeyAssist = x)
+                        }
+                    },
                 )
                 SettingToggleRow(
                     title = "保护 Google 应用",
                     checked = state.protectGoogleApps,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(protectGoogleApps = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.google.guard", v, emptyOnOff = false) { s, x -> s.copy(protectGoogleApps = x) }
+                    },
                 )
                 SettingToggleRow(
                     title = "向应用声明为国际版",
                     badge = "Quick Share / 相册 Lens / 侧边栏翻译",
                     checked = state.spoofGlobal,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(spoofGlobal = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.google.global", v, emptyOnOff = false, hint = "已更新（软重启生效）") { s, x ->
+                            s.copy(spoofGlobal = x)
+                        }
+                    },
                 )
                 SettingToggleRow(
                     title = "设置首页显示 Google 服务",
                     checked = state.googleSettingsEntry,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(googleSettingsEntry = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.google.homepage", v, emptyOnOff = false, restartPkg = "com.android.settings", hint = "已更新并重启设置") { s, x ->
+                            s.copy(googleSettingsEntry = x)
+                        }
+                    },
                 )
                 SettingValueRow(
                     title = "海外地理自动时区",
                     value = geoTz,
                     icon = YoinSymbols.LightMode,
                     showChevron = true,
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
                 )
                 SettingValueRow(
-                    title = "Google 服务快捷入口",
-                    value = "语音 / Lens / 查找设备",
+                    title = "默认语音助手设置",
+                    value = "打开系统页",
                     icon = YoinSymbols.Launch,
                     showChevron = true,
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
                 )
             }
         }
@@ -286,17 +382,23 @@ private fun SystemGroupDetail(
                 SettingToggleRow(
                     title = "默认浏览器打开链接",
                     checked = state.defaultBrowser,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(defaultBrowser = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.browser", v) { s, x -> s.copy(defaultBrowser = x) }
+                    },
                 )
                 SettingToggleRow(
                     title = "Google Play 打开应用链接",
                     checked = state.googlePlayMarket,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(googlePlayMarket = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.market", v) { s, x -> s.copy(googlePlayMarket = x) }
+                    },
                 )
                 SettingToggleRow(
                     title = "Android 原生文件选择器",
                     checked = state.nativeFilePicker,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(nativeFilePicker = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.filepicker", v) { s, x -> s.copy(nativeFilePicker = x) }
+                    },
                     icon = YoinSymbols.Folder,
                 )
             }
@@ -307,13 +409,13 @@ private fun SystemGroupDetail(
                 ConnectedMultiToggleGroup(
                     items = listOf(
                         Triple("推送唤醒", state.pushWakeClosedApps) { v ->
-                            ShashaRepository.updateSystem { it.copy(pushWakeClosedApps = v) }
+                            toggleProp("persist.spectrum.bg.push", v) { s, x -> s.copy(pushWakeClosedApps = x) }
                         },
                         Triple("放宽清理", state.relaxMemoryTrim) { v ->
-                            ShashaRepository.updateSystem { it.copy(relaxMemoryTrim = v) }
+                            toggleProp("persist.spectrum.bg.relax", v) { s, x -> s.copy(relaxMemoryTrim = x) }
                         },
                         Triple("保留服务", state.keepServicesClearAll) { v ->
-                            ShashaRepository.updateSystem { it.copy(keepServicesClearAll = v) }
+                            toggleProp("persist.spectrum.bg.services", v) { s, x -> s.copy(keepServicesClearAll = x) }
                         },
                     ),
                 )
@@ -321,23 +423,38 @@ private fun SystemGroupDetail(
             SectionBlock("隐私与系统策略") {
                 SettingToggleRow(
                     title = "隐藏 Root",
+                    badge = "首次开启需软重启",
                     checked = state.hideRoot,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(hideRoot = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp(
+                            prop = "persist.spectrum.hideroot",
+                            value = v,
+                            hint = if (v) "已开启隐藏 Root（首次需软重启）" else "已关闭隐藏 Root",
+                        ) { s, x -> s.copy(hideRoot = x) }
+                    },
                 )
                 SettingToggleRow(
-                    title = "屏蔽系统更新",
+                    title = "屏蔽系统更新 (OTA)",
                     checked = state.blockOta,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(blockOta = v) } },
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setBlockOta(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "操作失败") }
+                        }
+                    },
                 )
-                SettingToggleRow(
-                    title = "受信任 Wi-Fi 免密解锁",
-                    checked = state.trustedWifiUnlock,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(trustedWifiUnlock = v) } },
+                SettingValueRow(
+                    title = "受信任 Wi-Fi 免密",
+                    value = if (state.trustedWifiUnlock) "已登记" else "未设置",
+                    showChevron = true,
+                    onClick = { toast("可在 Spectrum 或后续版本中登记受信任 Wi-Fi") },
                 )
-                SettingToggleRow(
+                SettingValueRow(
                     title = "主题商店解除限制",
-                    checked = state.themeStoreUnlock,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(themeStoreUnlock = v) } },
+                    value = if (state.themeStoreUnlock) "已启用" else "未启用",
+                    showChevron = true,
+                    onClick = { toast("主题商店细项后续展开") },
                 )
             }
         }
@@ -347,14 +464,17 @@ private fun SystemGroupDetail(
                 SettingToggleRow(
                     title = "在系统设置中显示入口",
                     checked = state.settingsEntry,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(settingsEntry = v) } },
+                    onCheckedChange = { v ->
+                        toggleProp("persist.spectrum.entry", v, restartPkg = "com.android.settings") { s, x ->
+                            s.copy(settingsEntry = x)
+                        }
+                    },
                 )
-                SettingToggleRow(
+                SettingValueRow(
                     title = "韩语补全",
-                    badge = "中文环境保持关闭",
-                    checked = state.koreanOverlay,
-                    onCheckedChange = { v -> ShashaRepository.updateSystem { it.copy(koreanOverlay = v) } },
+                    value = if (state.koreanOverlay) "已开启" else "已关闭",
                     icon = YoinSymbols.Translate,
+                    onClick = { toast("中文系统请保持关闭") },
                 )
             }
         }

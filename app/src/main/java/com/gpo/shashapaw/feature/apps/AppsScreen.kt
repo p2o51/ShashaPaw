@@ -1,10 +1,15 @@
 package com.gpo.shashapaw.feature.apps
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,17 +30,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gpo.shashapaw.core.bridge.AppNotificationDiag
 import com.gpo.shashapaw.core.bridge.AppPolicyEntry
 import com.gpo.shashapaw.core.bridge.RefreshTier
 import com.gpo.shashapaw.core.bridge.ShashaRepository
@@ -61,13 +74,20 @@ import com.gpo.shashapaw.ui.components.SettingToggleRow
 import com.gpo.shashapaw.ui.components.SettingValueRow
 import com.gpo.shashapaw.ui.components.WidthClass
 import com.gpo.shashapaw.ui.components.readingWidth
+import com.gpo.shashapaw.ui.components.rememberToast
 import com.gpo.shashapaw.ui.components.seam.seamText
 import com.gpo.shashapaw.ui.components.seam.seamViewport
+import com.gpo.shashapaw.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.shashapaw.ui.theme.YoinContainerShapes
 import com.gpo.shashapaw.ui.theme.YoinMotion
 import com.gpo.shashapaw.ui.theme.rememberRichHaptics
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+private val appIconCache = ConcurrentHashMap<String, ImageBitmap>()
 
 @Composable
 fun AppsScreen(
@@ -80,6 +100,9 @@ fun AppsScreen(
     var onlyConfigured by rememberSaveable { mutableStateOf(false) }
     var selectedPkg by rememberSaveable { mutableStateOf(apps.firstOrNull()?.packageName ?: "") }
     var sheetPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    var notifDiag by remember { mutableStateOf<AppNotificationDiag?>(null) }
+    val scope = rememberCoroutineScope()
+    val toast = rememberToast()
 
     val filtered = remember(apps, query, onlyConfigured) {
         apps.filter { app ->
@@ -94,6 +117,14 @@ fun AppsScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val bottomInset = LocalBottomBarInset.current
     val contentMax = if (tier == WidthClass.Expanded) 1080.dp else 720.dp
+
+    fun inspectNotifications(pkg: String) {
+        scope.launch {
+            ShashaRepository.inspectAppNotifications(pkg)
+                .onSuccess { notifDiag = it }
+                .onFailure { toast(it.message ?: "读取失败") }
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -121,7 +152,6 @@ fun AppsScreen(
                     .readingWidth(contentMax)
                     .padding(
                         top = innerPadding.calculateTopPadding() + 8.dp,
-                        bottom = bottomInset + 16.dp,
                         start = 16.dp,
                         end = 16.dp,
                     ),
@@ -140,6 +170,9 @@ fun AppsScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize().seamViewport(listState),
+                        contentPadding = PaddingValues(
+                            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(filtered, key = { it.packageName }) { app ->
@@ -166,10 +199,16 @@ fun AppsScreen(
                         LazyColumn(
                             state = detailState,
                             modifier = Modifier.fillMaxSize().seamViewport(detailState),
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(
+                                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                            ),
                         ) {
                             item {
-                                AppPolicyPanel(app = app, hideRootEnabled = system.hideRoot)
+                                AppPolicyPanel(
+                                    app = app,
+                                    hideRootEnabled = system.hideRoot,
+                                    onInspectNotifications = { inspectNotifications(app.packageName) },
+                                )
                             }
                         }
                     }
@@ -184,7 +223,7 @@ fun AppsScreen(
                     .seamViewport(listState, topChrome = innerPadding.calculateTopPadding()),
                 contentPadding = PaddingValues(
                     top = innerPadding.calculateTopPadding() + 8.dp,
-                    bottom = bottomInset + 24.dp,
+                    bottom = innerPadding.calculateBottomPadding() + bottomInset + 24.dp,
                     start = 16.dp,
                     end = 16.dp,
                 ),
@@ -217,7 +256,6 @@ fun AppsScreen(
     val activeSheetApp = apps.firstOrNull { it.packageName == sheetPkg }
     if (activeSheetApp != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val scope = rememberCoroutineScope()
         ModalBottomSheet(
             onDismissRequest = { sheetPkg = null },
             sheetState = sheetState,
@@ -226,20 +264,29 @@ fun AppsScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 28.dp),
             ) {
-                AppPolicyPanel(app = activeSheetApp, hideRootEnabled = system.hideRoot)
+                AppPolicyPanel(
+                    app = activeSheetApp,
+                    hideRootEnabled = system.hideRoot,
+                    onInspectNotifications = { inspectNotifications(activeSheetApp.packageName) },
+                )
             }
-            // Keep smooth hide() hook ready for explicit dismissal buttons.
-            val unusedHide: () -> Unit = {
-                scope.launch {
-                    sheetState.hide()
-                    sheetPkg = null
-                }
-            }
-            unusedHide.hashCode()
         }
+    }
+
+    val diag = notifDiag
+    if (diag != null) {
+        AlertDialog(
+            onDismissRequest = { notifDiag = null },
+            title = { Text("通知状态诊断") },
+            text = { Text("${diag.packageName}\n\n${diag.details}") },
+            confirmButton = {
+                TextButton(onClick = { notifDiag = null }) { Text("关闭") }
+            },
+        )
     }
 }
 
@@ -296,6 +343,58 @@ private fun AppFilterHeader(
 }
 
 @Composable
+private fun AppIconThumb(packageName: String, fallbackLetter: String) {
+    val context = LocalContext.current
+    var bitmap by remember(packageName) { mutableStateOf(appIconCache[packageName]) }
+    LaunchedEffect(packageName) {
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val drawable = context.packageManager.getApplicationIcon(packageName)
+                    drawableToBitmap(drawable, 96).asImageBitmap().also { appIconCache[packageName] = it }
+                }.getOrNull()
+            }
+        }
+    }
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(ContinuousRoundedCornerShape(10.dp)),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = fallbackLetter,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
+    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+        return drawable.bitmap
+    }
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    drawable.setBounds(0, 0, sizePx, sizePx)
+    drawable.draw(canvas)
+    return bmp
+}
+
+@Composable
 private fun AppListTile(
     app: AppPolicyEntry,
     selected: Boolean,
@@ -319,20 +418,7 @@ private fun AppListTile(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = app.label.take(1),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
+        AppIconThumb(app.packageName, app.label.take(1))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).seamText()) {
             Text(
@@ -365,7 +451,10 @@ private fun AppListTile(
 private fun AppPolicyPanel(
     app: AppPolicyEntry,
     hideRootEnabled: Boolean,
+    onInspectNotifications: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    val toast = rememberToast()
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Text(
@@ -381,44 +470,49 @@ private fun AppPolicyPanel(
         }
         SectionBlock("刷新率") {
             ConnectedChoiceGroup(
-                options = listOf(
-                    RefreshTier.Auto to "自动",
-                    RefreshTier.Hz60 to "60",
-                    RefreshTier.Hz120 to "120",
-                    RefreshTier.Hz144 to "144",
-                    RefreshTier.Hz165 to "165",
-                ),
+                options = RefreshTier.entries.map { it to it.shortLabel },
                 selected = app.refreshTier,
                 onSelect = { tier ->
-                    ShashaRepository.updateApp(app.packageName) { it.copy(refreshTier = tier) }
+                    scope.launch {
+                        ShashaRepository.setAppRefreshRate(app.packageName, tier)
+                            .onSuccess { toast(it) }
+                            .onFailure { toast(it.message ?: "刷新率设置失败") }
+                    }
                 },
             )
         }
         SectionBlock("运行策略") {
             SettingToggleRow(
-                title = "低延迟音频",
-                checked = app.lowLatencyAudio,
-                onCheckedChange = { v -> ShashaRepository.updateApp(app.packageName) { it.copy(lowLatencyAudio = v) } },
-                icon = YoinSymbols.Equalizer,
-            )
-            SettingToggleRow(
                 title = "后台保活",
                 checked = app.keepAlive,
-                onCheckedChange = { v -> ShashaRepository.updateApp(app.packageName) { it.copy(keepAlive = v) } },
+                onCheckedChange = { v ->
+                    scope.launch {
+                        ShashaRepository.setAppKeepAlive(app.packageName, v)
+                            .onSuccess { toast(it) }
+                            .onFailure { toast(it.message ?: "写入失败") }
+                    }
+                },
                 icon = YoinSymbols.Memory,
             )
             if (hideRootEnabled) {
                 SettingToggleRow(
                     title = "隐藏 Root",
                     checked = app.hideRoot,
-                    onCheckedChange = { v -> ShashaRepository.updateApp(app.packageName) { it.copy(hideRoot = v) } },
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setAppHideRoot(app.packageName, v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "写入失败") }
+                        }
+                    },
                 )
             }
             SettingValueRow(
                 title = "通知状态诊断",
-                value = if (app.notificationHealthy) "正常" else "需检查",
+                value = "实时检查",
                 icon = YoinSymbols.Info,
                 showChevron = true,
+                onClick = onInspectNotifications,
             )
         }
     }

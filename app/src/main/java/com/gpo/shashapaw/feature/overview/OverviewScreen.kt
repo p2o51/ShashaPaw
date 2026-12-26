@@ -10,23 +10,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gpo.shashapaw.core.bridge.LeftPageMode
@@ -38,6 +47,7 @@ import com.gpo.shashapaw.ui.components.MetricCell
 import com.gpo.shashapaw.ui.components.PawLargeTopBar
 import com.gpo.shashapaw.ui.components.QuickActionTile
 import com.gpo.shashapaw.ui.components.SectionBlock
+import com.gpo.shashapaw.ui.components.SettingToggleRow
 import com.gpo.shashapaw.ui.components.SettingValueRow
 import com.gpo.shashapaw.ui.components.WidthClass
 import com.gpo.shashapaw.ui.components.readingWidth
@@ -46,8 +56,8 @@ import com.gpo.shashapaw.ui.components.seam.seamGraphic
 import com.gpo.shashapaw.ui.components.seam.seamText
 import com.gpo.shashapaw.ui.components.seam.seamViewport
 import com.gpo.shashapaw.ui.theme.ContinuousRoundedCornerShape
-import com.gpo.shashapaw.ui.theme.YoinContainerShapes
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.launch
 
 @Composable
 fun OverviewScreen(
@@ -55,6 +65,8 @@ fun OverviewScreen(
     onNavigateTab: (MainTab) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val env by ShashaRepository.env.collectAsState()
     val system by ShashaRepository.system.collectAsState()
     val hardware by ShashaRepository.hardware.collectAsState()
@@ -64,6 +76,14 @@ fun OverviewScreen(
     val listState = rememberLazyListState()
     val bottomInset = LocalBottomBarInset.current
     val contentMax = if (tier == WidthClass.Expanded) 1040.dp else 720.dp
+    var confirmSoftReboot by remember { mutableStateOf(false) }
+
+    val discoverLabel = when (env.discoverStatus) {
+        "attached" -> "已接入"
+        "google" -> "等待中"
+        "stock" -> "原厂"
+        else -> if (system.leftPage == LeftPageMode.None) "已关闭" else "原厂"
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -75,6 +95,19 @@ fun OverviewScreen(
                 showBack = false,
                 contentMaxWidth = contentMax,
                 actions = {
+                    if (env.loading) {
+                        LoadingIndicator(Modifier.size(28.dp).padding(end = 6.dp))
+                    } else {
+                        IconButton(onClick = {
+                            scope.launch {
+                                ShashaRepository.refreshAll(context)
+                                    .onSuccess { toast("已刷新设备状态") }
+                                    .onFailure { toast(it.message ?: "刷新失败") }
+                            }
+                        }) {
+                            Icon(YoinSymbols.Refresh, contentDescription = "刷新")
+                        }
+                    }
                     if (tier == WidthClass.Compact) {
                         IconButton(onClick = onOpenSettings) {
                             Icon(YoinSymbols.Settings, contentDescription = "设置")
@@ -91,7 +124,7 @@ fun OverviewScreen(
                 .seamViewport(listState, topChrome = innerPadding.calculateTopPadding()),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = bottomInset + 24.dp,
+                bottom = innerPadding.calculateBottomPadding() + bottomInset + 24.dp,
                 start = 16.dp,
                 end = 16.dp,
             ),
@@ -110,14 +143,26 @@ fun OverviewScreen(
                                 build = env.buildDisplay,
                                 ksu = env.ksuVersion,
                                 widevine = env.widevineLevel,
-                                discoverOk = env.discoverAttached,
-                                onSoftReboot = { toast("已预留软重启入口") },
+                                discoverText = discoverLabel,
+                                onSoftReboot = { confirmSoftReboot = true },
                                 modifier = Modifier.weight(1.15f),
                             )
                             QuickActionsGrid(
                                 wifiLowLatency = hardware.wifiLowLatency,
-                                onToggleWifi = { ShashaRepository.updateHardware { it.copy(wifiLowLatency = !it.wifiLowLatency) } },
-                                onRestartLauncher = { toast("已预留桌面重启入口") },
+                                onToggleWifi = {
+                                    scope.launch {
+                                        ShashaRepository.setWifiLowLatency(!hardware.wifiLowLatency)
+                                            .onSuccess { toast(it) }
+                                            .onFailure { toast(it.message ?: "操作失败") }
+                                    }
+                                },
+                                onRestartLauncher = {
+                                    scope.launch {
+                                        ShashaRepository.restartLauncher()
+                                            .onSuccess { toast(it) }
+                                            .onFailure { toast(it.message ?: "操作失败") }
+                                    }
+                                },
                                 onOpenApps = { onNavigateTab(MainTab.Apps) },
                                 onOpenDiagnostics = onOpenSettings,
                                 modifier = Modifier.weight(1f),
@@ -129,14 +174,26 @@ fun OverviewScreen(
                             build = env.buildDisplay,
                             ksu = env.ksuVersion,
                             widevine = env.widevineLevel,
-                            discoverOk = env.discoverAttached,
-                            onSoftReboot = { toast("已预留软重启入口") },
+                            discoverText = discoverLabel,
+                            onSoftReboot = { confirmSoftReboot = true },
                         )
                         Spacer(Modifier.height(12.dp))
                         QuickActionsGrid(
                             wifiLowLatency = hardware.wifiLowLatency,
-                            onToggleWifi = { ShashaRepository.updateHardware { it.copy(wifiLowLatency = !it.wifiLowLatency) } },
-                            onRestartLauncher = { toast("已预留桌面重启入口") },
+                            onToggleWifi = {
+                                scope.launch {
+                                    ShashaRepository.setWifiLowLatency(!hardware.wifiLowLatency)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
+                            onRestartLauncher = {
+                                scope.launch {
+                                    ShashaRepository.restartLauncher()
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
                             onOpenApps = { onNavigateTab(MainTab.Apps) },
                             onOpenDiagnostics = onOpenSettings,
                         )
@@ -150,11 +207,17 @@ fun OverviewScreen(
                         ConnectedChoiceGroup(
                             options = LeftPageMode.entries.map { it to it.label },
                             selected = system.leftPage,
-                            onSelect = { mode -> ShashaRepository.updateSystem { it.copy(leftPage = mode) } },
+                            onSelect = { mode ->
+                                scope.launch {
+                                    ShashaRepository.setLeftPage(mode)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "切换失败") }
+                                }
+                            },
                         )
                         SettingValueRow(
                             title = "接入状态",
-                            value = if (env.discoverAttached) "已接入" else "等待接入",
+                            value = discoverLabel,
                             icon = YoinSymbols.Sparkle,
                             showChevron = true,
                             onClick = { onNavigateTab(MainTab.System) },
@@ -165,21 +228,55 @@ fun OverviewScreen(
 
             item {
                 Column(Modifier.readingWidth(contentMax)) {
-                    SectionBlock("模块与扩展槽") {
-                        SettingValueRow(
-                            title = "可变字体",
-                            value = env.activeFontModule,
-                            icon = YoinSymbols.Edit,
-                            showChevron = true,
-                            onClick = { onNavigateTab(MainTab.Hardware) },
-                        )
-                        SettingValueRow(
-                            title = "地理自动时区",
-                            value = env.activeGeoTz,
-                            icon = YoinSymbols.LightMode,
-                            showChevron = true,
-                            onClick = { onNavigateTab(MainTab.System) },
-                        )
+                    val fontMod = env.module("opd2515_font_gsf_harmony")
+                    val tzMod = env.module("opd2515_geotz_fix")
+                    val l3Mod = env.module("opd2515_widevine_l3")
+                    SectionBlock("KernelSU 专属模块") {
+                        if (fontMod != null) {
+                            SettingToggleRow(
+                                title = "Google Sans Flex + 鸿蒙字体",
+                                badge = if (fontMod.pendingReboot) "重启生效" else fontMod.version,
+                                checked = fontMod.enabled,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        ShashaRepository.toggleKsuModule(fontMod.id, on)
+                                            .onSuccess { toast(it) }
+                                            .onFailure { toast(it.message ?: "操作失败") }
+                                    }
+                                },
+                                icon = YoinSymbols.Edit,
+                            )
+                        }
+                        if (tzMod != null) {
+                            SettingToggleRow(
+                                title = "海外地理自动时区",
+                                badge = if (tzMod.pendingReboot) "重启生效" else env.activeGeoTz,
+                                checked = tzMod.enabled,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        ShashaRepository.toggleKsuModule(tzMod.id, on)
+                                            .onSuccess { toast(it) }
+                                            .onFailure { toast(it.message ?: "操作失败") }
+                                    }
+                                },
+                                icon = YoinSymbols.LightMode,
+                            )
+                        }
+                        if (l3Mod != null) {
+                            SettingToggleRow(
+                                title = "Widevine L3 回落",
+                                badge = if (l3Mod.pendingReboot) "重启生效" else "当前 ${env.widevineLevel}",
+                                checked = l3Mod.enabled,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        ShashaRepository.toggleKsuModule(l3Mod.id, on)
+                                            .onSuccess { toast(it) }
+                                            .onFailure { toast(it.message ?: "操作失败") }
+                                    }
+                                },
+                                icon = YoinSymbols.MusicNote,
+                            )
+                        }
                         SettingValueRow(
                             title = "应用策略",
                             value = "${apps.count { it.isCustomized }} 项已配置",
@@ -189,7 +286,7 @@ fun OverviewScreen(
                         )
                         SettingValueRow(
                             title = "连续崩溃保护",
-                            value = if (env.crashGuardArmed) "就绪" else "已暂停",
+                            value = if (env.crashGuardPaused) "已保护暂停" else "就绪",
                             icon = YoinSymbols.Info,
                             showChevron = true,
                             onClick = onOpenSettings,
@@ -199,6 +296,31 @@ fun OverviewScreen(
             }
         }
     }
+
+    if (confirmSoftReboot) {
+        AlertDialog(
+            onDismissRequest = { confirmSoftReboot = false },
+            title = { Text("执行软重启") },
+            text = { Text("仅重启 Android 框架与系统服务，保留内核与 Root。未保存的应用内容会丢失。") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmSoftReboot = false
+                    scope.launch {
+                        ShashaRepository.softReboot(context)
+                            .onSuccess { toast(it) }
+                            .onFailure { toast(it.message ?: "软重启失败") }
+                    }
+                }) {
+                    Text("软重启")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSoftReboot = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -207,7 +329,7 @@ private fun DeviceHeroCard(
     build: String,
     ksu: String,
     widevine: String,
-    discoverOk: Boolean,
+    discoverText: String,
     onSoftReboot: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -225,7 +347,7 @@ private fun DeviceHeroCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(Modifier.seamText()) {
+            Column(Modifier.weight(1f).seamText()) {
                 Text(
                     text = model,
                     style = MaterialTheme.typography.headlineSmall,
@@ -259,7 +381,7 @@ private fun DeviceHeroCard(
                 accent = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             MetricCell(
-                value = if (discoverOk) "正常" else "离线",
+                value = discoverText,
                 label = "Discover",
                 modifier = Modifier.weight(1f),
                 accent = MaterialTheme.colorScheme.onPrimaryContainer,

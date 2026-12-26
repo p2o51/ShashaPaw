@@ -1,29 +1,45 @@
 package com.gpo.shashapaw.core.bridge
 
+import android.content.Context
+import android.content.Intent
+import android.media.MediaDrm
+import android.os.Build
+import com.gpo.shashapaw.R
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 /**
- * Phase 0 structural state holder.
- * Phase 1 will plug Spectrum's RootControl / tools.sh / Vector status reader behind this interface
- * without changing any Compose UI layer.
+ * Live ColorOS 17 / KernelSU / Spectrum-compatible system repository.
+ * Preview composables still get clean initial defaults without executing `su`.
  */
 object ShashaRepository {
+    private const val OPLUS_FRAMEWORK_SHA256 =
+        "823ce79962ef81ba2599fa48be97322e2f917a0c36a3735f85874cbdb685546a"
+    private val WIDEVINE_UUID = UUID.fromString("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
+
     private val _env = MutableStateFlow(
         DeviceEnvironment(
-            model = "OPD2515",
-            buildDisplay = "17.0.1.201 (CN01)",
-            androidVersion = "17",
-            rootGranted = true,
-            ksuVersion = "KernelSU 3.3.2",
-            vectorActive = true,
-            widevineLevel = "L1",
-            discoverAttached = true,
-            crashGuardArmed = true,
-            activeFontModule = "Google Sans Flex + 鸿蒙 2.040",
-            activeGeoTz = "Asia/Tokyo",
+            model = Build.MODEL.ifBlank { "OPD2515" },
+            buildDisplay = Build.DISPLAY.ifBlank { "17.0.1.201 (CN01)" },
+            androidVersion = Build.VERSION.RELEASE.ifBlank { "17" },
+            rootGranted = false,
+            ksuVersion = "检测中",
+            vectorActive = false,
+            widevineLevel = "…",
+            discoverStatus = "unknown",
+            crashGuardPaused = false,
+            activeGeoTz = "…",
+            modules = listOf(
+                KsuModuleState("opd2515_font_gsf_harmony", "Google Sans Flex + 鸿蒙 2.040", "v1.0", true),
+                KsuModuleState("opd2515_geotz_fix", "海外地理自动时区", "v1.0", true),
+                KsuModuleState("opd2515_widevine_l3", "Widevine L3 回落", "v1.0", true),
+            ),
         ),
     )
     val env: StateFlow<DeviceEnvironment> = _env.asStateFlow()
@@ -36,27 +52,507 @@ object ShashaRepository {
 
     private val _apps = MutableStateFlow(
         listOf(
-            AppPolicyEntry("com.gpo.yoin", "Yoin", RefreshTier.Hz165, lowLatencyAudio = true, keepAlive = true),
-            AppPolicyEntry("com.gpo.pilipala", "PiliPaw", RefreshTier.Hz120, keepAlive = false),
+            AppPolicyEntry("com.gpo.yoin", "Yoin", RefreshTier.Hz144, keepAlive = true),
+            AppPolicyEntry("com.gpo.pilipala", "PiliPaw", RefreshTier.Hz120),
             AppPolicyEntry("com.gpo.cronpaw", "CronPaw", RefreshTier.Auto, keepAlive = true),
+            AppPolicyEntry("com.apple.android.music", "Apple Music", RefreshTier.Auto),
             AppPolicyEntry("com.google.android.googlequicksearchbox", "Google", RefreshTier.Auto, keepAlive = true),
-            AppPolicyEntry("com.android.vending", "Google Play 商店", RefreshTier.Auto, hideRoot = false),
-            AppPolicyEntry("com.tencent.mm", "微信", RefreshTier.Hz120, keepAlive = true, hideRoot = true),
-            AppPolicyEntry("com.netflix.mediaclient", "Netflix", RefreshTier.Hz120, hideRoot = true),
-            AppPolicyEntry("com.nearme.note", "便签", RefreshTier.Hz120),
         ),
     )
     val apps: StateFlow<List<AppPolicyEntry>> = _apps.asStateFlow()
 
-    fun updateSystem(transform: (SystemConfigState) -> SystemConfigState) {
+    fun readWidevineLevel(): String = runCatching {
+        MediaDrm(WIDEVINE_UUID).use { drm ->
+            drm.getPropertyString("securityLevel").ifBlank { "未知" }
+        }
+    }.getOrDefault("未知")
+
+    suspend fun refreshAll(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
+        _env.update { it.copy(loading = true, lastError = null) }
+        val wv = readWidevineLevel()
+
+        val probe = RootShell.exec(INSPECT_SCRIPT, timeoutSec = 15L)
+        if (!probe.ok || !probe.stdout.contains("UID=0")) {
+            _env.update {
+                it.copy(
+                    rootGranted = false,
+                    ksuVersion = "未授权",
+                    widevineLevel = wv,
+                    loading = false,
+                    lastError = probe.stderr.ifBlank { "未获取到 Root 权限" },
+                )
+            }
+            return@withContext Result.failure(IllegalStateException(probe.stderr.ifBlank { "Root denied" }))
+        }
+
+        val sections = parseSections(probe.stdout)
+        val meta = parseKv(sections["META"].orEmpty())
+        val props = parseProps(sections["PROPS"].orEmpty())
+        val modules = parseModules(sections["MODULES"].orEmpty())
+        val gpuLine = sections["GPU"].orEmpty().trim()
+        val gpuParts = gpuLine.split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+        val ksuRaw = meta["KSU"].orEmpty().trim()
+        val ksuShort = Regex("""(\d+\.\d+\.\d+)""").find(ksuRaw)?.groupValues?.get(1) ?: ksuRaw.ifBlank { "KernelSU" }
+        val vectorOn = modules.any { it.id == "zygisk_vector" && it.enabled }
+        val leftRaw = meta["LEFT_CHOICE"].orEmpty().trim()
+        val leftOff = meta["LEFT_OFF"].orEmpty().trim()
+        val leftPage = when {
+            leftOff == "1" -> LeftPageMode.None
+            leftRaw == "google" -> LeftPageMode.Google
+            else -> LeftPageMode.Stock
+        }
+        val discoverLine = meta["DISCOVER"].orEmpty().trim()
+        val discoverStatus = when {
+            leftPage == LeftPageMode.None -> "off"
+            discoverLine.endsWith("attached") -> "attached"
+            discoverLine.endsWith("google") -> "google"
+            discoverLine.endsWith("stock") -> "stock"
+            leftPage == LeftPageMode.Google -> "google"
+            else -> "stock"
+        }
+
+        _env.value = DeviceEnvironment(
+            model = Build.MODEL,
+            buildDisplay = Build.DISPLAY,
+            androidVersion = Build.VERSION.RELEASE,
+            rootGranted = true,
+            ksuVersion = ksuShort,
+            vectorActive = vectorOn,
+            widevineLevel = wv,
+            discoverStatus = discoverStatus,
+            crashGuardPaused = meta["GUARD"] == "paused",
+            activeGeoTz = meta["TZ"].orEmpty().ifBlank { "未知" },
+            modules = modules,
+            loading = false,
+        )
+
+        _system.value = SystemConfigState(
+            leftPage = leftPage,
+            panelWidgets = props["persist.spectrum.widgets"] == "1",
+            tabletGrid = props["persist.spectrum.grid"] == "1",
+            dockSearchIcon = meta["DOCK"] != "0",
+            circleToSearch = props["persist.spectrum.google.cts"] == "1",
+            wakeVoice = props["persist.spectrum.google.hotword"] == "1",
+            cornerAssist = props["persist.spectrum.google.cornerassist"] == "1",
+            powerKeyAssist = props["persist.spectrum.google.powerkey"] == "1",
+            protectGoogleApps = props["persist.spectrum.google.guard"] == "1",
+            spoofGlobal = props["persist.spectrum.google.global"] == "1",
+            googleSettingsEntry = props["persist.spectrum.google.homepage"] == "1",
+            defaultBrowser = props["persist.spectrum.browser"] == "1",
+            googlePlayMarket = props["persist.spectrum.market"] == "1",
+            nativeFilePicker = props["persist.spectrum.filepicker"] == "1",
+            pushWakeClosedApps = props["persist.spectrum.bg.push"] == "1",
+            relaxMemoryTrim = props["persist.spectrum.bg.relax"] == "1",
+            keepServicesClearAll = props["persist.spectrum.bg.services"] == "1",
+            hideRoot = props["persist.spectrum.hideroot"] == "1",
+            blockOta = meta["OTA_DISABLED"] == "1",
+            themeStoreUnlock = props["persist.spectrum.theme.region"] == "1" || props["persist.spectrum.theme.trial"] == "1",
+            trustedWifiUnlock = !props["persist.spectrum.wifi.unlock"].isNullOrBlank(),
+            settingsEntry = props["persist.spectrum.entry"] == "1",
+            koreanOverlay = props["persist.spectrum.searchbox"] == "1",
+        )
+
+        val penSet = props.entries
+            .filter { it.key.startsWith("persist.spectrum.pen.") && (it.value == "1" || it.value == "2") }
+            .map { it.key.removePrefix("persist.spectrum.pen.") }
+            .toSet()
+
+        val gpuBoot = gpuParts.getOrNull(1).orEmpty()
+        val gpuFloor = gpuParts.getOrNull(2)?.toIntOrNull() ?: -1
+        val gpuIfpc = when (gpuParts.getOrNull(3)) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        val gpuRates = gpuParts.drop(4).mapNotNull { it.toIntOrNull() }.sorted()
+
+        _hardware.value = HardwareConfigState(
+            penApps = penSet,
+            penBoost = props["persist.spectrum.penboost"] == "1",
+            netflixHdr = !props["persist.spectrum.netflix"].isNullOrBlank(),
+            codecSsc = props["persist.spectrum.bt.ssc"] != "0",
+            codecL2hc = props["persist.spectrum.bt.l2hc"] != "0",
+            customEarbudArt = props["persist.spectrum.earbuds"] == "1",
+            btPhoneLink = !props["persist.spectrum.bt.phone"].isNullOrBlank(),
+            powerMenuSoftReboot = props["persist.spectrum.power.menu"] == "1",
+            powerDoubleTap = props["persist.spectrum.power.double"] == "1",
+            powerDoubleTapApp = props["persist.spectrum.power.app"].orEmpty(),
+            gpuBootId = gpuBoot,
+            gpuFloorMhz = gpuFloor,
+            gpuAvailableMhz = gpuRates,
+            gpuIfpcEnabled = gpuIfpc,
+            wifiLowLatency = meta["WIFI_LL"] == "3" || meta["WIFI_LL"] == "4",
+        )
+
+        val pm = context.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed = pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .distinct()
+            .filter { it != context.packageName }
+            .map { pkg ->
+                val label = runCatching {
+                    val info = pm.getApplicationInfo(pkg, 0)
+                    pm.getApplicationLabel(info).toString()
+                }.getOrDefault(pkg)
+                val rr = props["persist.spectrum.rr.$pkg"]?.toIntOrNull() ?: 0
+                AppPolicyEntry(
+                    packageName = pkg,
+                    label = label,
+                    refreshTier = RefreshTier.fromCode(rr),
+                    keepAlive = props["persist.spectrum.keep.$pkg"] == "1",
+                    hideRoot = props["persist.spectrum.hide.$pkg"] == "1",
+                    penLowLatency = pkg in penSet,
+                )
+            }
+            .sortedWith(compareByDescending<AppPolicyEntry> { it.isCustomized }.thenBy { it.label.lowercase() })
+
+        if (installed.isNotEmpty()) {
+            _apps.value = installed
+        }
+        Result.success(Unit)
+    }
+
+    suspend fun setLeftPage(mode: LeftPageMode): Result<String> {
+        val old = _system.value.leftPage
+        _system.update { it.copy(leftPage = mode) }
+        val (choice, off) = when (mode) {
+            LeftPageMode.Stock -> "stock" to "0"
+            LeftPageMode.Google -> "google" to "0"
+            LeftPageMode.None -> (if (old == LeftPageMode.Google) "google" else "stock") to "1"
+        }
+        val needRestart = mode != LeftPageMode.None && old != mode
+        val cmd = buildString {
+            appendLine("settings --user 0 put secure spectrum_left_page $choice")
+            appendLine("settings --user 0 put secure disable_assistant_screen $off")
+            if (needRestart) appendLine("am force-stop --user 0 com.android.launcher")
+        }
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            _system.update { it.copy(leftPage = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "负一屏切换失败" }))
+        }
+        return Result.success(if (needRestart) "已切换为 ${mode.label} 并重启桌面" else "已切换为 ${mode.label}")
+    }
+
+    suspend fun restartLauncher(): Result<String> {
+        val res = RootShell.exec("am force-stop --user 0 com.android.launcher")
+        return if (res.ok) Result.success("已重启桌面") else Result.failure(IllegalStateException(res.stderr))
+    }
+
+    suspend fun softReboot(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        val script = context.resources.openRawResource(R.raw.soft_reboot).use {
+            it.readBytes().toString(StandardCharsets.UTF_8).replace("\r\n", "\n")
+        }
+        val res = RootShell.exec("set -- start\n$script", timeoutSec = 20L)
+        if (res.ok && res.stdout.contains("started")) {
+            Result.success("正在执行软重启")
+        } else {
+            Result.failure(IllegalStateException(res.stderr.ifBlank { "软重启启动失败" }))
+        }
+    }
+
+    suspend fun toggleKsuModule(id: String, enable: Boolean): Result<String> {
+        if (!id.matches(Regex("[A-Za-z0-9_.-]+"))) return Result.failure(IllegalArgumentException("非法模块 ID"))
+        val dir = "/data/adb/modules/$id"
+        val cmd = if (enable) "rm -f $dir/disable" else "touch $dir/disable"
+        val res = RootShell.exec("[ -d $dir ] && $cmd")
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "模块操作失败" }))
+        _env.update { env ->
+            env.copy(
+                modules = env.modules.map {
+                    if (it.id == id) it.copy(enabled = enable, pendingReboot = true) else it
+                },
+            )
+        }
+        return Result.success(if (enable) "已启用模块，重启后生效" else "已停用模块，重启后生效")
+    }
+
+    suspend fun setPropSwitch(
+        prop: String,
+        enabled: Boolean,
+        emptyOnOff: Boolean = true,
+        restartPackage: String? = null,
+        extraCommand: String? = null,
+        optimistic: () -> Unit,
+        rollback: () -> Unit,
+    ): Result<String> {
+        optimistic()
+        val value = if (enabled) "1" else if (emptyOnOff) "" else "0"
+        val cmd = buildString {
+            appendLine("setprop $prop ${RootShell.quote(value)}")
+            if (extraCommand != null) appendLine(extraCommand)
+            if (restartPackage != null) appendLine("am force-stop --user 0 $restartPackage")
+        }
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            rollback()
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "写入失败" }))
+        }
+        return Result.success("已更新")
+    }
+
+    suspend fun setDockSearchIcon(visible: Boolean): Result<String> {
+        val old = _system.value.dockSearchIcon
+        _system.update { it.copy(dockSearchIcon = visible) }
+        val v = if (visible) "1" else "0"
+        val res = RootShell.exec("settings put system enable_launcher_tools_allapps_entry $v && am force-stop --user 0 com.android.launcher")
+        if (!res.ok) {
+            _system.update { it.copy(dockSearchIcon = old) }
+            return Result.failure(IllegalStateException(res.stderr))
+        }
+        return Result.success("已更新并重启桌面")
+    }
+
+    suspend fun setBlockOta(block: Boolean): Result<String> {
+        val old = _system.value.blockOta
+        _system.update { it.copy(blockOta = block) }
+        val cmd = if (block) {
+            "pm disable-user --user 0 com.oplus.ota && am force-stop com.android.settings"
+        } else {
+            "pm default-state --user 0 com.oplus.ota && am force-stop com.android.settings"
+        }
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            _system.update { it.copy(blockOta = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "OTA 开关修改失败" }))
+        }
+        return Result.success(if (block) "已屏蔽系统更新" else "已恢复系统更新")
+    }
+
+    suspend fun setWifiLowLatency(enabled: Boolean): Result<String> {
+        val old = _hardware.value.wifiLowLatency
+        _hardware.update { it.copy(wifiLowLatency = enabled) }
+        val arg = if (enabled) "enabled" else "disabled"
+        val res = RootShell.exec("cmd wifi force-low-latency-mode $arg")
+        if (!res.ok) {
+            _hardware.update { it.copy(wifiLowLatency = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "Wi-Fi 低延迟不支持" }))
+        }
+        return Result.success(if (enabled) "已开启 Wi-Fi 低延迟" else "已恢复自动 Wi-Fi 模式")
+    }
+
+    suspend fun setGpuFloor(mhz: Int): Result<String> {
+        val old = _hardware.value.gpuFloorMhz
+        _hardware.update { it.copy(gpuFloorMhz = mhz) }
+        val cmd = "printf '%s\\n' $mhz > /sys/class/kgsl/kgsl-3d0/gmu/dcvs_tunables/min_freq_mhz"
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            _hardware.update { it.copy(gpuFloorMhz = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "GPU 频率写入失败" }))
+        }
+        return Result.success(if (mhz < 0) "已恢复系统自动频率" else "GPU 最低频率已设为 $mhz MHz")
+    }
+
+    suspend fun setGpuIfpc(enabled: Boolean): Result<String> {
+        val old = _hardware.value.gpuIfpcEnabled
+        _hardware.update { it.copy(gpuIfpcEnabled = enabled) }
+        val v = if (enabled) 1 else 0
+        val res = RootShell.exec("printf '%s\\n' $v > /sys/class/kgsl/kgsl-3d0/ifpc")
+        if (!res.ok) {
+            _hardware.update { it.copy(gpuIfpcEnabled = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "IFPC 切换失败" }))
+        }
+        return Result.success(if (enabled) "已开启帧间省电 (IFPC)" else "已关闭帧间省电 (IFPC)")
+    }
+
+    suspend fun setAppRefreshRate(packageName: String, tier: RefreshTier): Result<String> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) return Result.failure(IllegalArgumentException("非法包名"))
+        val old = _apps.value.firstOrNull { it.packageName == packageName }?.refreshTier ?: RefreshTier.Auto
+        updateAppLocal(packageName) { it.copy(refreshTier = tier) }
+        val propVal = if (tier.code == 0) "" else tier.code.toString()
+        val cmd = listOf(
+            """[ "$(sha256sum /system/framework/oplus-framework.jar | cut -d' ' -f1)" = "$OPLUS_FRAMEWORK_SHA256" ] || exit 30""",
+            "setprop persist.spectrum.rr.$packageName ${RootShell.quote(propVal)}",
+            "service call oplusscreenmode 12 s16 $packageName i32 ${tier.code} >/dev/null",
+        ).joinToString("\n")
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            updateAppLocal(packageName) { it.copy(refreshTier = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "刷新率设置失败（系统版本校验未通过）" }))
+        }
+        return Result.success("刷新率已设为 ${tier.label}")
+    }
+
+    suspend fun setAppKeepAlive(packageName: String, enabled: Boolean): Result<String> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) return Result.failure(IllegalArgumentException("非法包名"))
+        val old = _apps.value.firstOrNull { it.packageName == packageName }?.keepAlive ?: false
+        updateAppLocal(packageName) { it.copy(keepAlive = enabled) }
+        val propVal = if (enabled) "1" else ""
+        val res = RootShell.exec("setprop persist.spectrum.keep.$packageName ${RootShell.quote(propVal)}")
+        if (!res.ok) {
+            updateAppLocal(packageName) { it.copy(keepAlive = old) }
+            return Result.failure(IllegalStateException(res.stderr))
+        }
+        return Result.success(if (enabled) "已开启后台保活" else "已关闭后台保活")
+    }
+
+    suspend fun setAppHideRoot(packageName: String, enabled: Boolean): Result<String> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) return Result.failure(IllegalArgumentException("非法包名"))
+        val old = _apps.value.firstOrNull { it.packageName == packageName }?.hideRoot ?: false
+        updateAppLocal(packageName) { it.copy(hideRoot = enabled) }
+        val propVal = if (enabled) "1" else "0"
+        val res = RootShell.exec("setprop persist.spectrum.hide.$packageName $propVal")
+        if (!res.ok) {
+            updateAppLocal(packageName) { it.copy(hideRoot = old) }
+            return Result.failure(IllegalStateException(res.stderr))
+        }
+        return Result.success(if (enabled) "已对该应用隐藏 Root" else "已取消隐藏 Root")
+    }
+
+    suspend fun inspectAppNotifications(packageName: String): Result<AppNotificationDiag> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) return Result.failure(IllegalArgumentException("非法包名"))
+        val cmd = """
+            echo "NOTIFY=$(cmd notification get_importance_summary 2>/dev/null | grep -m1 "$packageName" || true)"
+            echo "OP_POST=$(cmd appops get $packageName POST_NOTIFICATION 2>/dev/null | tr '\n' ' ')"
+            echo "OP_BG=$(cmd appops get $packageName RUN_IN_BACKGROUND 2>/dev/null | tr '\n' ' ')"
+            echo "IDLE=$(dumpsys deviceidle whitelist | grep -Fx "user,$packageName" || true)"
+            echo "STANDBY=$(am get-standby-bucket $packageName 2>/dev/null || true)"
+        """.trimIndent()
+        val res = RootShell.exec(cmd)
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "读取失败" }))
+        val kv = parseKv(res.stdout)
+        val postOk = !kv["OP_POST"].orEmpty().contains("ignore", ignoreCase = true) &&
+            !kv["OP_POST"].orEmpty().contains("deny", ignoreCase = true)
+        val bgOk = !kv["OP_BG"].orEmpty().contains("ignore", ignoreCase = true)
+        val batteryOk = kv["IDLE"].orEmpty().isNotBlank()
+        val details = buildString {
+            appendLine("通知权限：${if (postOk) "允许" else "受限"}")
+            appendLine("后台运行：${if (bgOk) "允许" else "受限"}")
+            appendLine("省电白名单：${if (batteryOk) "已加白" else "默认策略"}")
+            val bucket = kv["STANDBY"].orEmpty().trim()
+            if (bucket.isNotBlank()) appendLine("待机分组：$bucket")
+        }.trim()
+        return Result.success(AppNotificationDiag(packageName, postOk, batteryOk, bgOk, details))
+    }
+
+    suspend fun loadDiagnostics(): Result<DiagnosticsSnapshot> {
+        val cmd = $$"""
+            echo "===MOUNTS==="
+            mount | grep -E 'fonts|font_fallback|oemcrypto|product/overlay' || true
+            echo "===VECTOR==="
+            LATEST=$(ls -t /data/adb/lspd/log/modules*.log 2>/dev/null | head -n 1)
+            [ -n "$LATEST" ] && grep -iE 'spectrum|Left page|Google:|Bluetooth:|error|fail' "$LATEST" | tail -n 35 || echo "(无 Vector 日志)"
+        """.trimIndent()
+        val res = RootShell.exec(cmd)
+        val sections = parseSections(res.stdout)
+        val e = _env.value
+        val summary = buildString {
+            appendLine("设备：${e.model}  ${e.buildDisplay}  Android ${e.androidVersion}")
+            appendLine("Root：${if (e.rootGranted) e.ksuVersion else "未授权"}  Vector：${if (e.vectorActive) "运行中" else "未启用"}")
+            appendLine("Widevine：${e.widevineLevel}  Discover：${e.discoverStatus}  时区：${e.activeGeoTz}")
+            appendLine("模块：${e.modules.joinToString("，") { "${it.id}(${if (it.enabled) "开" else "关"})" }}")
+        }.trim()
+        return Result.success(
+            DiagnosticsSnapshot(
+                summary = summary,
+                mounts = sections["MOUNTS"].orEmpty().ifBlank { "(无活动挂载)" },
+                vectorLogTail = sections["VECTOR"].orEmpty().ifBlank { "(无日志)" },
+            ),
+        )
+    }
+
+    private fun updateAppLocal(packageName: String, transform: (AppPolicyEntry) -> AppPolicyEntry) {
+        _apps.update { list -> list.map { if (it.packageName == packageName) transform(it) else it } }
+    }
+
+    fun updateSystemLocal(transform: (SystemConfigState) -> SystemConfigState) {
         _system.update(transform)
     }
 
-    fun updateHardware(transform: (HardwareConfigState) -> HardwareConfigState) {
+    fun updateHardwareLocal(transform: (HardwareConfigState) -> HardwareConfigState) {
         _hardware.update(transform)
     }
 
-    fun updateApp(packageName: String, transform: (AppPolicyEntry) -> AppPolicyEntry) {
-        _apps.update { list -> list.map { if (it.packageName == packageName) transform(it) else it } }
+    private fun parseSections(text: String): Map<String, String> {
+        val map = linkedMapOf<String, StringBuilder>()
+        var current = "ROOT"
+        text.lineSequence().forEach { line ->
+            val m = Regex("^===([A-Z0-9_]+)===$").matchEntire(line.trim())
+            if (m != null) {
+                current = m.groupValues[1]
+                map.getOrPut(current) { StringBuilder() }
+            } else {
+                map.getOrPut(current) { StringBuilder() }.appendLine(line)
+            }
+        }
+        return map.mapValues { it.value.toString().trim() }
     }
+
+    private fun parseKv(block: String): Map<String, String> =
+        block.lineSequence()
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+            }
+            .toMap()
+
+    private fun parseProps(block: String): Map<String, String> {
+        val pat = Regex("""^\[([^\]]+)]: \[(.*)]$""")
+        return block.lineSequence()
+            .mapNotNull { line -> pat.matchEntire(line.trim())?.let { it.groupValues[1] to it.groupValues[2] } }
+            .toMap()
+    }
+
+    private fun parseModules(block: String): List<KsuModuleState> =
+        block.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size < 4) null
+                else KsuModuleState(
+                    id = parts[0],
+                    name = parts[1].ifBlank { parts[0] },
+                    version = parts[2].ifBlank { "1.0" },
+                    enabled = parts[3] == "1",
+                )
+            }
+            .toList()
+
+    private val INSPECT_SCRIPT = $$"""
+        echo "===META==="
+        echo "UID=$(id -u)"
+        echo "KSU=$(/data/adb/ksud -V 2>/dev/null || echo unknown)"
+        echo "TZ=$(getprop persist.sys.timezone)"
+        echo "LEFT_CHOICE=$(settings --user 0 get secure spectrum_left_page 2>/dev/null)"
+        echo "LEFT_OFF=$(settings --user 0 get secure disable_assistant_screen 2>/dev/null)"
+        echo "DOCK=$(settings get system enable_launcher_tools_allapps_entry 2>/dev/null)"
+        OTA_D=0
+        pm list packages -d 2>/dev/null | grep -qx 'package:com.oplus.ota' && OTA_D=1
+        echo "OTA_DISABLED=$OTA_D"
+        WIFI_MODE=$(dumpsys wifi 2>/dev/null | awk '/^Dump of WifiLockManager/ {seen=1} seen && /^Current operation mode: [0-9]+$/ {print $4; exit}')
+        echo "WIFI_LL=$WIFI_MODE"
+        GUARD=ok
+        grep -qE '^/[^ ]+ [0-9]+$' /data/user_de/0/com.android.systemui/spectrum_guard 2>/dev/null && GUARD=paused
+        echo "GUARD=$GUARD"
+        LPID=$(pidof com.android.launcher 2>/dev/null | awk '{print $1}')
+        LATEST=$(ls -t /data/adb/lspd/log/modules*.log 2>/dev/null | head -n 1)
+        DISC=
+        if [ -n "$LPID" ] && [ -n "$LATEST" ]; then
+          DISC=$(sed -n "s/^.*: *$LPID: .*dev\.opd\.spectrum: Google: \(Left page [a-z]*\)$/\1/p" "$LATEST" | tail -n 1)
+        fi
+        echo "DISCOVER=$DISC"
+        echo "===MODULES==="
+        for d in /data/adb/modules/*; do
+          [ -d "$d" ] || continue
+          [ -f "$d/remove" ] && continue
+          id=$(basename "$d")
+          name=$(sed -n 's/^name=//p' "$d/module.prop" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ')
+          ver=$(sed -n 's/^version=//p' "$d/module.prop" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ')
+          en=1; [ -f "$d/disable" ] && en=0
+          printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$ver" "$en"
+        done
+        echo "===GPU==="
+        GPU=/sys/class/kgsl/kgsl-3d0
+        if [ -r "$GPU/freq_table_mhz" ] && [ -r "$GPU/gmu/dcvs_tunables/min_freq_mhz" ]; then
+          BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+          FLOOR=$(cat "$GPU/gmu/dcvs_tunables/min_freq_mhz" 2>/dev/null)
+          IFPC=$(cat "$GPU/ifpc" 2>/dev/null || echo unknown)
+          RATES=$(cat "$GPU/freq_table_mhz" 2>/dev/null | tr '\n' ' ')
+          echo "GPU $BOOT $FLOOR $IFPC $RATES"
+        fi
+        echo "===PROPS==="
+        getprop | grep '^\[persist\.spectrum\.' || true
+    """.trimIndent()
 }
