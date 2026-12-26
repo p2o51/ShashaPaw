@@ -22,9 +22,43 @@ enum class RefreshTier(val code: Int, val label: String, val shortLabel: String)
 enum class SystemGroup(val title: String, val summary: String) {
     Launcher("桌面与负一屏", "Discover、网格与小组件"),
     GoogleGlobal("Google 与国行解除", "画圈搜索、语音与国际版标记"),
+    Purify("净化与去广告", "系统广告、OAID 与小额贷禁用"),
     DefaultApps("默认应用接管", "浏览器、Play 与文件选择器"),
     BackgroundSecurity("后台与隐私", "推送唤醒、隐藏 Root 与免密"),
     LocaleBackup("国际化与入口", "系统设置入口与韩语补全"),
+}
+
+enum class CleanCategory(val title: String, val summary: String) {
+    Ads(
+        "系统广告与追踪",
+        "关闭个性化广告、限制 OAID 追踪，并冻结系统广告与推广组件（保留 OPPO 推送）",
+    ),
+    LoanBloat(
+        "小额贷与预装毒瘤",
+        "冻结欢太金融 / 钱包借贷导流、商城会员与国行预装商业化组件，可随时一键恢复",
+    ),
+}
+
+data class CleanPackageItem(
+    val packageName: String,
+    val label: String,
+    val category: CleanCategory,
+    val installed: Boolean,
+    val enabled: Boolean,
+)
+
+data class SystemCleanState(
+    val adSettingsApplied: Boolean = false,
+    val items: List<CleanPackageItem> = emptyList(),
+) {
+    fun detected(category: CleanCategory): List<CleanPackageItem> =
+        items.filter { it.category == category && it.installed }
+
+    fun activeCount(category: CleanCategory): Int =
+        detected(category).count { it.enabled }
+
+    fun disabledCount(category: CleanCategory): Int =
+        detected(category).count { !it.enabled }
 }
 
 enum class HardwareGroup(val title: String, val summary: String) {

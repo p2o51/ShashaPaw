@@ -61,6 +61,43 @@ object ShashaRepository {
     )
     val apps: StateFlow<List<AppPolicyEntry>> = _apps.asStateFlow()
 
+    private val _clean = MutableStateFlow(SystemCleanState())
+    val clean: StateFlow<SystemCleanState> = _clean.asStateFlow()
+
+    private val cleanCatalog: List<Triple<String, String, CleanCategory>> = listOf(
+        // 系统广告与追踪（明确排除 com.heytap.mcs，绝不破坏 OPPO 原生推送）
+        Triple("com.opos.ads", "OPPO 广告服务", CleanCategory.Ads),
+        Triple("com.oplus.commercial", "欧加商业化服务", CleanCategory.Ads),
+        Triple("com.heytap.pictorial", "乐划锁屏广告", CleanCategory.Ads),
+        Triple("com.oplus.statistics.rom", "系统遥测上报", CleanCategory.Ads),
+        Triple("com.oplus.onetrace", "行为链路追踪", CleanCategory.Ads),
+        Triple("com.heytap.openid", "欢太广告标识 (OAID)", CleanCategory.Ads),
+        Triple("com.nearme.instant.platform", "快应用引擎", CleanCategory.Ads),
+        Triple("com.nearme.instant.card", "快应用推广卡片", CleanCategory.Ads),
+        Triple("com.oppo.instant.local.service", "快应用本地服务", CleanCategory.Ads),
+        Triple("com.oplus.tips", "系统推广提示", CleanCategory.Ads),
+        Triple("com.oplus.upgradeguide", "升级引导推广", CleanCategory.Ads),
+        Triple("com.heytap.quicksearchbox", "全局搜索热搜", CleanCategory.Ads),
+        Triple("com.oplus.game.empowerment.folder", "游戏推广文件夹", CleanCategory.Ads),
+        // 小额贷、借贷导流与预装商业化组件（明确排除 NFC / 安全支付）
+        Triple("com.finshell.fin", "欢太金融（小额贷）", CleanCategory.LoanBloat),
+        Triple("com.finshell.wallet", "欢太钱包 / 借贷入口", CleanCategory.LoanBloat),
+        Triple("com.oplus.wallet", "OPPO 钱包 / 借贷导流", CleanCategory.LoanBloat),
+        Triple("com.heytap.htms", "欢太商业化服务", CleanCategory.LoanBloat),
+        Triple("com.oppo.store", "OPPO 商城", CleanCategory.LoanBloat),
+        Triple("com.oplus.member", "OPPO 会员推广", CleanCategory.LoanBloat),
+        Triple("com.nearme.gamecenter", "游戏中心", CleanCategory.LoanBloat),
+        Triple("com.heytap.browser", "自带浏览器", CleanCategory.LoanBloat),
+        Triple("com.heytap.market", "自带软件商店", CleanCategory.LoanBloat),
+        Triple("com.heytap.reader", "欢太阅读", CleanCategory.LoanBloat),
+        Triple("com.heytap.yoli", "欢太视频", CleanCategory.LoanBloat),
+        Triple("com.coloros.video", "自带视频", CleanCategory.LoanBloat),
+        Triple("com.heytap.music", "自带音乐", CleanCategory.LoanBloat),
+        Triple("com.heytap.themestore", "欢太主题商店", CleanCategory.LoanBloat),
+        Triple("com.oplus.themestore", "自带主题商店", CleanCategory.LoanBloat),
+        Triple("com.qiyi.video.pad", "预装爱奇艺 Pad", CleanCategory.LoanBloat),
+    )
+
     fun readWidevineLevel(): String = runCatching {
         MediaDrm(WIDEVINE_UUID).use { drm ->
             drm.getPropertyString("securityLevel").ifBlank { "未知" }
@@ -211,7 +248,118 @@ object ShashaRepository {
         if (installed.isNotEmpty()) {
             _apps.value = installed
         }
+
+        val enabledPkgs = parsePackageSet(sections["PKGS_EN"].orEmpty())
+        val disabledPkgs = parsePackageSet(sections["PKGS_DIS"].orEmpty())
+        val adApplied = meta["AD_OAID"] == "1" && meta["AD_PERS"] == "0" && meta["AD_CTA"] == "0"
+        _clean.value = SystemCleanState(
+            adSettingsApplied = adApplied,
+            items = cleanCatalog.map { (pkg, label, category) ->
+                val isEn = pkg in enabledPkgs
+                val isDis = pkg in disabledPkgs
+                CleanPackageItem(
+                    packageName = pkg,
+                    label = label,
+                    category = category,
+                    installed = isEn || isDis,
+                    enabled = isEn,
+                )
+            },
+        )
         Result.success(Unit)
+    }
+
+    suspend fun applyAdClean(disable: Boolean): Result<String> {
+        val targets = _clean.value.detected(CleanCategory.Ads)
+        val cmd = buildString {
+            if (disable) {
+                appendLine("settings put system oplus_customize_cta_user_experience 0")
+                appendLine("settings put global oplus_customize_cta_user_experience 0")
+                appendLine("settings put system stdid_oaid_switch 0")
+                appendLine("settings put secure oaid_switch 0")
+                appendLine("settings put global limit_ad_tracking 1")
+                appendLine("settings put secure oplus_ad_personalized_switch 0")
+                appendLine("settings put system oplus_ad_personalized_switch 0")
+                appendLine("settings put secure key_display_recommend_app 0")
+                targets.filter { it.enabled }.forEach { item ->
+                    appendLine("pm disable-user --user 0 ${item.packageName} >/dev/null 2>&1 || true")
+                }
+            } else {
+                appendLine("settings put system oplus_customize_cta_user_experience 1")
+                appendLine("settings put global oplus_customize_cta_user_experience 1")
+                appendLine("settings put system stdid_oaid_switch 1")
+                appendLine("settings put secure oaid_switch 1")
+                appendLine("settings put global limit_ad_tracking 0")
+                appendLine("settings put secure oplus_ad_personalized_switch 1")
+                appendLine("settings put system oplus_ad_personalized_switch 1")
+                appendLine("settings put secure key_display_recommend_app 1")
+                targets.filter { !it.enabled }.forEach { item ->
+                    appendLine("pm enable ${item.packageName} >/dev/null 2>&1 || true")
+                }
+            }
+        }
+        val res = RootShell.exec(cmd, timeoutSec = 25L)
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "执行失败" }))
+        _clean.update { st ->
+            st.copy(
+                adSettingsApplied = disable,
+                items = st.items.map { item ->
+                    if (item.category == CleanCategory.Ads && item.installed) item.copy(enabled = !disable) else item
+                },
+            )
+        }
+        val affected = targets.count { if (disable) it.enabled else !it.enabled }
+        return Result.success(
+            if (disable) "已关闭系统广告追踪，并冻结 $affected 个广告组件"
+            else "已恢复系统广告设置与 $affected 个组件",
+        )
+    }
+
+    suspend fun applyLoanBloatClean(disable: Boolean): Result<String> {
+        val targets = _clean.value.detected(CleanCategory.LoanBloat)
+        val toChange = targets.filter { if (disable) it.enabled else !it.enabled }
+        if (toChange.isEmpty()) {
+            return Result.success(if (disable) "本机已无运行中的小额贷/预装推广组件" else "没有需要恢复的组件")
+        }
+        val cmd = buildString {
+            toChange.forEach { item ->
+                if (disable) {
+                    appendLine("pm disable-user --user 0 ${item.packageName} >/dev/null 2>&1 || true")
+                } else {
+                    appendLine("pm enable ${item.packageName} >/dev/null 2>&1 || true")
+                }
+            }
+        }
+        val res = RootShell.exec(cmd, timeoutSec = 25L)
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "执行失败" }))
+        _clean.update { st ->
+            st.copy(
+                items = st.items.map { item ->
+                    if (item.category == CleanCategory.LoanBloat && item.installed) item.copy(enabled = !disable) else item
+                },
+            )
+        }
+        return Result.success(
+            if (disable) "已禁用 ${toChange.size} 个小额贷与预装推广组件"
+            else "已恢复 ${toChange.size} 个组件",
+        )
+    }
+
+    suspend fun setCleanPackageEnabled(packageName: String, enabled: Boolean): Result<String> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) {
+            return Result.failure(IllegalArgumentException("非法包名"))
+        }
+        val cmd = if (enabled) "pm enable $packageName" else "pm disable-user --user 0 $packageName"
+        val res = RootShell.exec(cmd)
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "操作失败" }))
+        _clean.update { st ->
+            st.copy(
+                items = st.items.map { item ->
+                    if (item.packageName == packageName) item.copy(enabled = enabled) else item
+                },
+            )
+        }
+        return Result.success(if (enabled) "已恢复 $packageName" else "已禁用 $packageName")
     }
 
     suspend fun setLeftPage(mode: LeftPageMode): Result<String> {
@@ -510,6 +658,13 @@ object ShashaRepository {
             }
             .toList()
 
+    private fun parsePackageSet(block: String): Set<String> =
+        block.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:") }
+            .toSet()
+
     private val INSPECT_SCRIPT = $$"""
         echo "===META==="
         echo "UID=$(id -u)"
@@ -518,6 +673,9 @@ object ShashaRepository {
         echo "LEFT_CHOICE=$(settings --user 0 get secure spectrum_left_page 2>/dev/null)"
         echo "LEFT_OFF=$(settings --user 0 get secure disable_assistant_screen 2>/dev/null)"
         echo "DOCK=$(settings get system enable_launcher_tools_allapps_entry 2>/dev/null)"
+        echo "AD_CTA=$(settings get system oplus_customize_cta_user_experience 2>/dev/null)"
+        echo "AD_OAID=$(settings get global limit_ad_tracking 2>/dev/null)"
+        echo "AD_PERS=$(settings get secure oplus_ad_personalized_switch 2>/dev/null)"
         OTA_D=0
         pm list packages -d 2>/dev/null | grep -qx 'package:com.oplus.ota' && OTA_D=1
         echo "OTA_DISABLED=$OTA_D"
@@ -554,5 +712,9 @@ object ShashaRepository {
         fi
         echo "===PROPS==="
         getprop | grep '^\[persist\.spectrum\.' || true
+        echo "===PKGS_EN==="
+        pm list packages -e --user 0 2>/dev/null || true
+        echo "===PKGS_DIS==="
+        pm list packages -d --user 0 2>/dev/null || true
     """.trimIndent()
 }

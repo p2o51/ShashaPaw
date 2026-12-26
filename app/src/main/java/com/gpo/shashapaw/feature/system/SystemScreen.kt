@@ -40,8 +40,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.gpo.shashapaw.core.bridge.CleanCategory
 import com.gpo.shashapaw.core.bridge.LeftPageMode
 import com.gpo.shashapaw.core.bridge.ShashaRepository
+import com.gpo.shashapaw.core.bridge.SystemCleanState
 import com.gpo.shashapaw.core.bridge.SystemConfigState
 import com.gpo.shashapaw.core.bridge.SystemGroup
 import com.gpo.shashapaw.ui.components.ConnectedChoiceGroup
@@ -68,6 +70,7 @@ fun SystemScreen(
 ) {
     val state by ShashaRepository.system.collectAsState()
     val env by ShashaRepository.env.collectAsState()
+    val clean by ShashaRepository.clean.collectAsState()
     var selectedGroup by rememberSaveable { mutableStateOf(SystemGroup.Launcher) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val bottomInset = LocalBottomBarInset.current
@@ -126,7 +129,13 @@ fun SystemScreen(
                         contentPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding() + 24.dp),
                     ) {
                         item {
-                            SystemGroupDetail(group = group, state = state, geoTz = env.activeGeoTz, firstTopPadding = 0.dp)
+                            SystemGroupDetail(
+                                group = group,
+                                state = state,
+                                clean = clean,
+                                geoTz = env.activeGeoTz,
+                                firstTopPadding = 0.dp,
+                            )
                         }
                     }
                 }
@@ -148,7 +157,7 @@ fun SystemScreen(
                 SystemGroup.entries.forEach { group ->
                     item(key = group.name) {
                         Column(Modifier.readingWidth(contentMax)) {
-                            SystemGroupDetail(group = group, state = state, geoTz = env.activeGeoTz)
+                            SystemGroupDetail(group = group, state = state, clean = clean, geoTz = env.activeGeoTz)
                         }
                     }
                 }
@@ -211,6 +220,7 @@ private fun SystemMasterList(
 private fun SystemGroupDetail(
     group: SystemGroup,
     state: SystemConfigState,
+    clean: SystemCleanState,
     geoTz: String,
     firstTopPadding: Dp = 20.dp,
 ) {
@@ -374,6 +384,102 @@ private fun SystemGroupDetail(
                         }
                     },
                 )
+            }
+        }
+
+        SystemGroup.Purify -> {
+            val adsItems = clean.detected(CleanCategory.Ads)
+            val loanItems = clean.detected(CleanCategory.LoanBloat)
+            SectionBlock("一键净化", topPadding = firstTopPadding) {
+                SettingValueRow(
+                    title = "一键关闭系统广告",
+                    value = if (clean.activeCount(CleanCategory.Ads) == 0 && clean.adSettingsApplied) {
+                        "已全净"
+                    } else {
+                        "执行"
+                    },
+                    icon = YoinSymbols.VisibilityOff,
+                    showChevron = true,
+                    onClick = {
+                        scope.launch {
+                            ShashaRepository.applyAdClean(disable = true)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "执行失败") }
+                        }
+                    },
+                )
+                SettingValueRow(
+                    title = "一键禁用小额贷与预装",
+                    value = when {
+                        loanItems.isEmpty() -> "未检测到"
+                        clean.activeCount(CleanCategory.LoanBloat) == 0 -> "已全禁"
+                        else -> "禁用 ${clean.activeCount(CleanCategory.LoanBloat)} 项"
+                    },
+                    icon = YoinSymbols.Delete,
+                    showChevron = true,
+                    onClick = {
+                        scope.launch {
+                            ShashaRepository.applyLoanBloatClean(disable = true)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "执行失败") }
+                        }
+                    },
+                )
+                if (clean.disabledCount(CleanCategory.Ads) > 0 || clean.disabledCount(CleanCategory.LoanBloat) > 0) {
+                    SettingValueRow(
+                        title = "一键恢复全部已禁用组件",
+                        value = "恢复 ${clean.disabledCount(CleanCategory.Ads) + clean.disabledCount(CleanCategory.LoanBloat)} 项",
+                        icon = YoinSymbols.Refresh,
+                        showChevron = true,
+                        onClick = {
+                            scope.launch {
+                                val r1 = ShashaRepository.applyAdClean(disable = false)
+                                val r2 = ShashaRepository.applyLoanBloatClean(disable = false)
+                                if (r1.isSuccess && r2.isSuccess) {
+                                    toast("已恢复全部广告与预装组件")
+                                } else {
+                                    toast(r1.exceptionOrNull()?.message ?: r2.exceptionOrNull()?.message ?: "恢复失败")
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            if (adsItems.isNotEmpty()) {
+                SectionBlock("本机广告与追踪组件（保留 OPPO 推送）") {
+                    adsItems.forEach { item ->
+                        SettingToggleRow(
+                            title = item.label,
+                            badge = item.packageName,
+                            checked = !item.enabled,
+                            onCheckedChange = { disablePkg ->
+                                scope.launch {
+                                    ShashaRepository.setCleanPackageEnabled(item.packageName, enabled = !disablePkg)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            if (loanItems.isNotEmpty()) {
+                SectionBlock("本机小额贷与预装推广（开关打开 = 已禁用）") {
+                    loanItems.forEach { item ->
+                        SettingToggleRow(
+                            title = item.label,
+                            badge = item.packageName,
+                            checked = !item.enabled,
+                            onCheckedChange = { disablePkg ->
+                                scope.launch {
+                                    ShashaRepository.setCleanPackageEnabled(item.packageName, enabled = !disablePkg)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
 

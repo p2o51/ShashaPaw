@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ShashaPaw brand palette: cool iris-cobalt with periwinkle toes, distinct from PiliPaw (forest green) and CronPaw (persimmon). -->
+    <color name="icon_bg">#FFE5EBFF</color>
+    <color name="icon_pad">#FF3F5BE8</color>
+    <color name="icon_toe">#FF8CA2FF</color>
+    <color name="icon_ink">#FFF4F7FF</color>
+    <color name="window_background">#FFF6F7FF</color>
+</resources>

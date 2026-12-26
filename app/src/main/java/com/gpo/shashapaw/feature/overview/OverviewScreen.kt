@@ -38,6 +38,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gpo.shashapaw.core.bridge.CleanCategory
 import com.gpo.shashapaw.core.bridge.LeftPageMode
 import com.gpo.shashapaw.core.bridge.ShashaRepository
 import com.gpo.shashapaw.navigation.MainTab
@@ -71,12 +72,14 @@ fun OverviewScreen(
     val system by ShashaRepository.system.collectAsState()
     val hardware by ShashaRepository.hardware.collectAsState()
     val apps by ShashaRepository.apps.collectAsState()
+    val clean by ShashaRepository.clean.collectAsState()
     val toast = rememberToast()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
     val bottomInset = LocalBottomBarInset.current
     val contentMax = if (tier == WidthClass.Expanded) 1040.dp else 720.dp
     var confirmSoftReboot by remember { mutableStateOf(false) }
+    var confirmCleanCategory by remember { mutableStateOf<CleanCategory?>(null) }
 
     val discoverLabel = when (env.discoverStatus) {
         "attached" -> "已接入"
@@ -228,6 +231,41 @@ fun OverviewScreen(
 
             item {
                 Column(Modifier.readingWidth(contentMax)) {
+                    val adsActive = clean.activeCount(CleanCategory.Ads)
+                    val adsTotal = clean.detected(CleanCategory.Ads).size
+                    val loanActive = clean.activeCount(CleanCategory.LoanBloat)
+                    val loanTotal = clean.detected(CleanCategory.LoanBloat).size
+                    SectionBlock("净化与去广告") {
+                        SettingValueRow(
+                            title = "一键关闭系统广告",
+                            value = when {
+                                !env.rootGranted -> "需 Root"
+                                adsActive == 0 && clean.adSettingsApplied -> "已全净"
+                                adsActive > 0 -> "待关闭 $adsActive/$adsTotal 项"
+                                else -> "待关闭追踪"
+                            },
+                            icon = YoinSymbols.VisibilityOff,
+                            showChevron = true,
+                            onClick = { confirmCleanCategory = CleanCategory.Ads },
+                        )
+                        SettingValueRow(
+                            title = "一键禁用小额贷与预装",
+                            value = when {
+                                !env.rootGranted -> "需 Root"
+                                loanTotal == 0 -> "本机未检测到"
+                                loanActive == 0 -> "已全禁 ($loanTotal)"
+                                else -> "待禁用 $loanActive/$loanTotal 项"
+                            },
+                            icon = YoinSymbols.Delete,
+                            showChevron = true,
+                            onClick = { confirmCleanCategory = CleanCategory.LoanBloat },
+                        )
+                    }
+                }
+            }
+
+            item {
+                Column(Modifier.readingWidth(contentMax)) {
                     val fontMod = env.module("opd2515_font_gsf_harmony")
                     val tzMod = env.module("opd2515_geotz_fix")
                     val l3Mod = env.module("opd2515_widevine_l3")
@@ -295,6 +333,72 @@ fun OverviewScreen(
                 }
             }
         }
+    }
+
+    val cleanCat = confirmCleanCategory
+    if (cleanCat != null) {
+        val detected = clean.detected(cleanCat)
+        val active = detected.filter { it.enabled }
+        val disabled = detected.filter { !it.enabled }
+        val bodyText = buildString {
+            appendLine(cleanCat.summary)
+            if (detected.isNotEmpty()) {
+                appendLine()
+                appendLine("本机检测到 ${detected.size} 项（运行中 ${active.size}，已禁用 ${disabled.size}）：")
+                detected.take(10).forEach { item ->
+                    val status = if (item.enabled) "运行中" else "已禁用"
+                    appendLine("• ${item.label}（$status）")
+                }
+                if (detected.size > 10) appendLine("……共 ${detected.size} 项，可在「系统 → 净化与去广告」逐项开关。")
+            } else {
+                appendLine()
+                append("本机未检测到该类预装包${if (cleanCat == CleanCategory.Ads) "，仍可一键写入关闭系统广告/OAID追踪设置" else ""}。")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { confirmCleanCategory = null },
+            title = { Text(if (cleanCat == CleanCategory.Ads) "一键关闭系统广告" else "一键禁用小额贷与预装") },
+            text = { Text(bodyText) },
+            confirmButton = {
+                Button(onClick = {
+                    confirmCleanCategory = null
+                    scope.launch {
+                        val res = if (cleanCat == CleanCategory.Ads) {
+                            ShashaRepository.applyAdClean(disable = true)
+                        } else {
+                            ShashaRepository.applyLoanBloatClean(disable = true)
+                        }
+                        res.onSuccess { toast(it) }
+                            .onFailure { toast(it.message ?: "执行失败") }
+                    }
+                }) {
+                    Text(if (cleanCat == CleanCategory.Ads) "一键关闭" else "一键禁用")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (disabled.isNotEmpty() || (cleanCat == CleanCategory.Ads && clean.adSettingsApplied)) {
+                        TextButton(onClick = {
+                            confirmCleanCategory = null
+                            scope.launch {
+                                val res = if (cleanCat == CleanCategory.Ads) {
+                                    ShashaRepository.applyAdClean(disable = false)
+                                } else {
+                                    ShashaRepository.applyLoanBloatClean(disable = false)
+                                }
+                                res.onSuccess { toast(it) }
+                                    .onFailure { toast(it.message ?: "恢复失败") }
+                            }
+                        }) {
+                            Text("一键恢复")
+                        }
+                    }
+                    TextButton(onClick = { confirmCleanCategory = null }) {
+                        Text("取消")
+                    }
+                }
+            },
+        )
     }
 
     if (confirmSoftReboot) {
