@@ -64,6 +64,9 @@ object ShashaRepository {
     private val _clean = MutableStateFlow(SystemCleanState())
     val clean: StateFlow<SystemCleanState> = _clean.asStateFlow()
 
+    private val _push = MutableStateFlow(PushHealthState())
+    val push: StateFlow<PushHealthState> = _push.asStateFlow()
+
     private val cleanCatalog: List<Triple<String, String, CleanCategory>> = listOf(
         // 系统广告与追踪（明确排除 com.heytap.mcs，绝不破坏 OPPO 原生推送）
         Triple("com.opos.ads", "OPPO 广告服务", CleanCategory.Ads),
@@ -188,6 +191,35 @@ object ShashaRepository {
             trustedWifiUnlock = !props["persist.spectrum.wifi.unlock"].isNullOrBlank(),
             settingsEntry = props["persist.spectrum.entry"] == "1",
             koreanOverlay = props["persist.spectrum.searchbox"] == "1",
+            hideDevNotification = meta["DEV_NOTIF_HIDDEN"] == "1",
+            monoNotifIcon = meta["MONO_ICON"] == "1",
+            shashaHookActive = meta["SHASHA_HOOK"] == "1",
+        )
+
+        val dozePkgs = sections["DOZE_WL"].orEmpty()
+            .lineSequence()
+            .mapNotNull { line ->
+                val parts = line.trim().split(',')
+                parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+            }
+            .toSet()
+
+        val fcmLine = meta["FCM_CONN"].orEmpty()
+        val fcmConnected = fcmLine.contains("mtalk.google.com") || meta["FCM_CLIENT_OK"] == "true"
+        val fcmEndpoint = Regex("""connected=([^,\s]+)""").find(fcmLine)?.groupValues?.get(1).orEmpty()
+        val fcmHbSec = (meta["FCM_HB_MS"]?.toLongOrNull() ?: 0L).div(1000L).toInt()
+        val fcmMaxOutageSec = meta["FCM_OUTAGE_SEC"]?.toIntOrNull() ?: 0
+
+        _push.value = PushHealthState(
+            fcmConnected = fcmConnected,
+            fcmEndpoint = fcmEndpoint,
+            fcmHeartbeatSec = fcmHbSec,
+            fcmMaxOutageSec = fcmMaxOutageSec,
+            fcmOutageReason = meta["FCM_OUTAGE_ERR"].orEmpty(),
+            mcsAlive = meta["MCS_ALIVE"] == "1",
+            deepSleepNetCut = meta["DEEPSLEEP_NET"] == "1",
+            gmsDozeWhitelisted = "com.google.android.gms" in dozePkgs,
+            dozeWhitelistedPkgs = dozePkgs,
         )
 
         val penSet = props.entries
@@ -241,6 +273,7 @@ object ShashaRepository {
                     keepAlive = props["persist.spectrum.keep.$pkg"] == "1",
                     hideRoot = props["persist.spectrum.hide.$pkg"] == "1",
                     penLowLatency = pkg in penSet,
+                    dozeWhitelisted = pkg in dozePkgs,
                 )
             }
             .sortedWith(compareByDescending<AppPolicyEntry> { it.isCustomized }.thenBy { it.label.lowercase() })
@@ -360,6 +393,135 @@ object ShashaRepository {
             )
         }
         return Result.success(if (enabled) "已恢复 $packageName" else "已禁用 $packageName")
+    }
+
+    suspend fun setHideDevNotification(hide: Boolean): Result<String> {
+        val old = _system.value.hideDevNotification
+        _system.update { it.copy(hideDevNotification = hide) }
+        val scriptPath = "/data/adb/post-fs-data.d/shashapaw_hide_dev_notif.sh"
+        val cmd = if (hide) {
+            $$"""
+                content delete --uri content://com.oplus.customize.coreapp.configmanager.configprovider.AppFeatureProvider/app_feature --where "featurename='com.android.systemui.send_developer_mode_notification'" >/dev/null 2>&1 || true
+                cmd notification snooze --for 31536000000 "0|com.android.systemui|10002|null|10151" >/dev/null 2>&1 || true
+                mkdir -p /data/adb/post-fs-data.d /data/adb/shashapaw
+                cat <<'SHASHAEOF' > /data/adb/post-fs-data.d/shashapaw_hide_dev_notif.sh
+#!/system/bin/sh
+SRC="/my_region/etc/extension/com.oplus.app-features.xml"
+DST="/data/adb/shashapaw/app-features.xml"
+if [ -f "$SRC" ]; then
+  mkdir -p /data/adb/shashapaw
+  grep -v 'com\.android\.systemui\.send_developer_mode_notification' "$SRC" > "$DST"
+  chmod 644 "$DST"
+  chcon --reference="$SRC" "$DST" 2>/dev/null || chcon u:object_r:system_file:s0 "$DST" 2>/dev/null
+  mount --bind "$DST" "$SRC"
+fi
+SHASHAEOF
+                chmod 755 /data/adb/post-fs-data.d/shashapaw_hide_dev_notif.sh
+            """.trimIndent()
+        } else {
+            """
+                rm -f $scriptPath /data/adb/shashapaw/app-features.xml
+                umount /my_region/etc/extension/com.oplus.app-features.xml >/dev/null 2>&1 || true
+                content insert --uri content://com.oplus.customize.coreapp.configmanager.configprovider.AppFeatureProvider/app_feature --bind featurename:s:com.android.systemui.send_developer_mode_notification >/dev/null 2>&1 || true
+                cmd notification unsnooze "0|com.android.systemui|10002|null|10151" >/dev/null 2>&1 || true
+            """.trimIndent()
+        }
+        val res = RootShell.exec(cmd, timeoutSec = 15L)
+        if (!res.ok) {
+            _system.update { it.copy(hideDevNotification = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "操作失败" }))
+        }
+        return Result.success(
+            if (hide) "已隐藏「开发者选项已开启」通知（开机自动保持，不影响 USB 调试）"
+            else "已恢复系统默认开发者选项通知",
+        )
+    }
+
+    suspend fun setMonoNotifIcon(enabled: Boolean): Result<String> {
+        val old = _system.value.monoNotifIcon
+        _system.update { it.copy(monoNotifIcon = enabled) }
+        val v = if (enabled) "1" else "0"
+        val res = RootShell.exec("setprop persist.shashapaw.mono_notif_icon $v")
+        if (!res.ok) {
+            _system.update { it.copy(monoNotifIcon = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "设置失败" }))
+        }
+        val active = _system.value.shashaHookActive
+        return Result.success(
+            when {
+                enabled && active -> "已开启通知栏单色小图标（新通知实时生效）"
+                enabled -> "已开启开关：请在 Vector 勾选 ShashaPaw（系统框架）并软重启一次"
+                else -> "已恢复 ColorOS 彩色通知图标"
+            },
+        )
+    }
+
+    suspend fun setDeepSleepNetCut(keepNetworkAlive: Boolean): Result<String> {
+        val old = _push.value.deepSleepNetCut
+        _push.update { it.copy(deepSleepNetCut = !keepNetworkAlive) }
+        val swVal = if (keepNetworkAlive) "0" else "1"
+        val allowVal = if (keepNetworkAlive) "false" else "true"
+        val cmd = """
+            FILE="/data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml"
+            if [ -f "${'$'}FILE" ]; then
+              sed -i 's/name="deepsleep_network_switch" value="[0-9]*"/name="deepsleep_network_switch" value="$swVal"/' "${'$'}FILE"
+              sed -i 's/name="deep_sleep_is_disable_net_allowed" value="[a-z]*"/name="deep_sleep_is_disable_net_allowed" value="$allowVal"/' "${'$'}FILE"
+              chown system:system "${'$'}FILE"
+              chmod 660 "${'$'}FILE"
+            fi
+            settings put global wifi_sleep_policy 2
+            settings put system oplus_deepsleep_network_type 0
+            dumpsys deviceidle whitelist +com.google.android.gms >/dev/null 2>&1 || true
+            dumpsys deviceidle whitelist +com.google.android.gsf >/dev/null 2>&1 || true
+            dumpsys deviceidle whitelist +com.heytap.mcs >/dev/null 2>&1 || true
+            cmd appops set com.google.android.gms RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+            cmd appops set com.google.android.gms RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+            am set-standby-bucket com.google.android.gms active >/dev/null 2>&1 || true
+            am force-stop com.oplus.battery >/dev/null 2>&1 || true
+        """.trimIndent()
+        val res = RootShell.exec(cmd, timeoutSec = 15L)
+        if (!res.ok) {
+            _push.update { it.copy(deepSleepNetCut = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "设置失败" }))
+        }
+        return Result.success(
+            if (keepNetworkAlive) "已关闭睡眠待机断网，FCM 息屏期间不再被强制断网"
+            else "已恢复 ColorOS 默认睡眠待机断网",
+        )
+    }
+
+    suspend fun triggerFcmHeartbeat(): Result<String> {
+        val cmd = """
+            am broadcast -a com.google.android.intent.action.MCS_HEARTBEAT >/dev/null 2>&1 || true
+            am broadcast -a com.google.android.intent.action.GTALK_HEARTBEAT >/dev/null 2>&1 || true
+        """.trimIndent()
+        val res = RootShell.exec(cmd)
+        if (!res.ok) return Result.failure(IllegalStateException(res.stderr.ifBlank { "唤醒失败" }))
+        return Result.success("已发送 FCM 心跳刷新广播")
+    }
+
+    suspend fun setAppDozeWhitelist(packageName: String, whitelisted: Boolean): Result<String> {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_.]*"))) {
+            return Result.failure(IllegalArgumentException("非法包名"))
+        }
+        val old = _apps.value.firstOrNull { it.packageName == packageName }?.dozeWhitelisted ?: false
+        updateAppLocal(packageName) { it.copy(dozeWhitelisted = whitelisted) }
+        val cmd = if (whitelisted) {
+            """
+                dumpsys deviceidle whitelist +$packageName >/dev/null
+                cmd appops set $packageName RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                cmd appops set $packageName RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                am set-standby-bucket $packageName active >/dev/null 2>&1 || true
+            """.trimIndent()
+        } else {
+            "dumpsys deviceidle whitelist -$packageName >/dev/null"
+        }
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            updateAppLocal(packageName) { it.copy(dozeWhitelisted = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "设置失败" }))
+        }
+        return Result.success(if (whitelisted) "已加入 Doze 白名单（FCM 推送不再被延迟）" else "已移出 Doze 白名单")
     }
 
     suspend fun setLeftPage(mode: LeftPageMode): Result<String> {
@@ -691,6 +853,32 @@ object ShashaRepository {
           DISC=$(sed -n "s/^.*: *$LPID: .*dev\.opd\.spectrum: Google: \(Left page [a-z]*\)$/\1/p" "$LATEST" | tail -n 1)
         fi
         echo "DISCOVER=$DISC"
+        SHASHA_H=0
+        if [ -n "$LATEST" ] && grep -q 'ShashaPaw: monochrome notification icon hook ready' "$LATEST" 2>/dev/null; then
+          SHASHA_H=1
+        fi
+        echo "SHASHA_HOOK=$SHASHA_H"
+        echo "MONO_ICON=$(getprop persist.shashapaw.mono_notif_icon)"
+        DEV_HIDDEN=0
+        if [ -f /data/adb/post-fs-data.d/shashapaw_hide_dev_notif.sh ]; then
+          DEV_HIDDEN=1
+        else
+          DEV_Q=$(content query --uri content://com.oplus.customize.coreapp.configmanager.configprovider.AppFeatureProvider/app_feature --where "featurename='com.android.systemui.send_developer_mode_notification'" 2>/dev/null)
+          echo "$DEV_Q" | grep -q 'send_developer_mode_notification' || DEV_HIDDEN=1
+        fi
+        echo "DEV_NOTIF_HIDDEN=$DEV_HIDDEN"
+        MCS_ON=0
+        pidof com.heytap.mcs >/dev/null 2>&1 && MCS_ON=1
+        echo "MCS_ALIVE=$MCS_ON"
+        DS_NET=0
+        grep -q 'name="deepsleep_network_switch" value="1"' /data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml 2>/dev/null && DS_NET=1
+        echo "DEEPSLEEP_NET=$DS_NET"
+        GCM_DUMP=$(dumpsys activity service com.google.android.gms/.gcm.GcmService 2>/dev/null)
+        echo "FCM_CONN=$(printf '%s\n' "$GCM_DUMP" | grep -m1 'connected=' | tr '\r\n' '  ')"
+        echo "FCM_CLIENT_OK=$(printf '%s\n' "$GCM_DUMP" | sed -n 's/.*Is client connected: \([a-z]*\).*/\1/p' | head -n 1)"
+        echo "FCM_HB_MS=$(printf '%s\n' "$GCM_DUMP" | sed -n 's/.*heartbeat_interval: \([0-9]*\).*/\1/p' | head -n 1)"
+        echo "FCM_OUTAGE_SEC=$(printf '%s\n' "$GCM_DUMP" | sed -n 's/.*Duration: \([0-9]*\)s.*/\1/p' | sort -rn | head -n 1)"
+        echo "FCM_OUTAGE_ERR=$(printf '%s\n' "$GCM_DUMP" | sed -n 's/.*Root Failure: \([A-Z0-9_]*\).*/\1/p' | tail -n 1)"
         echo "===MODULES==="
         for d in /data/adb/modules/*; do
           [ -d "$d" ] || continue
@@ -716,5 +904,7 @@ object ShashaRepository {
         pm list packages -e --user 0 2>/dev/null || true
         echo "===PKGS_DIS==="
         pm list packages -d --user 0 2>/dev/null || true
+        echo "===DOZE_WL==="
+        dumpsys deviceidle whitelist 2>/dev/null || true
     """.trimIndent()
 }

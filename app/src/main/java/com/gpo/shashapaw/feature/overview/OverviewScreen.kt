@@ -73,6 +73,7 @@ fun OverviewScreen(
     val hardware by ShashaRepository.hardware.collectAsState()
     val apps by ShashaRepository.apps.collectAsState()
     val clean by ShashaRepository.clean.collectAsState()
+    val push by ShashaRepository.push.collectAsState()
     val toast = rememberToast()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
@@ -222,6 +223,51 @@ fun OverviewScreen(
                             title = "接入状态",
                             value = discoverLabel,
                             icon = YoinSymbols.Sparkle,
+                            showChevron = true,
+                            onClick = { onNavigateTab(MainTab.System) },
+                        )
+                    }
+                }
+            }
+
+            item {
+                Column(Modifier.readingWidth(contentMax)) {
+                    SectionBlock("通知与推送") {
+                        SettingToggleRow(
+                            title = "隐藏「开发者选项已开启」通知",
+                            badge = "保留 USB 调试 · 开机自动保持",
+                            checked = system.hideDevNotification,
+                            onCheckedChange = { v ->
+                                scope.launch {
+                                    ShashaRepository.setHideDevNotification(v)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
+                            icon = YoinSymbols.VisibilityOff,
+                        )
+                        SettingToggleRow(
+                            title = "通知栏单色小图标 (Monochrome)",
+                            badge = if (system.shashaHookActive) "实时生效" else "需在 Vector 启用 ShashaPaw",
+                            checked = system.monoNotifIcon,
+                            onCheckedChange = { v ->
+                                scope.launch {
+                                    ShashaRepository.setMonoNotifIcon(v)
+                                        .onSuccess { toast(it) }
+                                        .onFailure { toast(it.message ?: "操作失败") }
+                                }
+                            },
+                            icon = YoinSymbols.Sparkle,
+                        )
+                        SettingValueRow(
+                            title = "FCM 推送与睡眠防断网",
+                            value = when {
+                                !env.rootGranted -> "需 Root"
+                                push.deepSleepNetCut -> "睡眠会断网"
+                                push.fcmConnected -> "已加固 · 在线"
+                                else -> "已加固"
+                            },
+                            icon = YoinSymbols.Send,
                             showChevron = true,
                             onClick = { onNavigateTab(MainTab.System) },
                         )

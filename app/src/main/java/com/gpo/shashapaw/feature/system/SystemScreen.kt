@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gpo.shashapaw.core.bridge.CleanCategory
 import com.gpo.shashapaw.core.bridge.LeftPageMode
+import com.gpo.shashapaw.core.bridge.PushHealthState
 import com.gpo.shashapaw.core.bridge.ShashaRepository
 import com.gpo.shashapaw.core.bridge.SystemCleanState
 import com.gpo.shashapaw.core.bridge.SystemConfigState
@@ -71,6 +74,7 @@ fun SystemScreen(
     val state by ShashaRepository.system.collectAsState()
     val env by ShashaRepository.env.collectAsState()
     val clean by ShashaRepository.clean.collectAsState()
+    val push by ShashaRepository.push.collectAsState()
     var selectedGroup by rememberSaveable { mutableStateOf(SystemGroup.Launcher) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val bottomInset = LocalBottomBarInset.current
@@ -133,6 +137,7 @@ fun SystemScreen(
                                 group = group,
                                 state = state,
                                 clean = clean,
+                                push = push,
                                 geoTz = env.activeGeoTz,
                                 firstTopPadding = 0.dp,
                             )
@@ -157,7 +162,7 @@ fun SystemScreen(
                 SystemGroup.entries.forEach { group ->
                     item(key = group.name) {
                         Column(Modifier.readingWidth(contentMax)) {
-                            SystemGroupDetail(group = group, state = state, clean = clean, geoTz = env.activeGeoTz)
+                            SystemGroupDetail(group = group, state = state, clean = clean, push = push, geoTz = env.activeGeoTz)
                         }
                     }
                 }
@@ -173,7 +178,10 @@ private fun SystemMasterList(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberRichHaptics()
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         SystemGroup.entries.forEach { group ->
             val active = group == selected
             val bg by animateColorAsState(
@@ -221,6 +229,7 @@ private fun SystemGroupDetail(
     group: SystemGroup,
     state: SystemConfigState,
     clean: SystemCleanState,
+    push: PushHealthState,
     geoTz: String,
     firstTopPadding: Dp = 20.dp,
 ) {
@@ -293,6 +302,100 @@ private fun SystemGroupDetail(
                             ShashaRepository.setDockSearchIcon(v)
                                 .onSuccess { toast(it) }
                                 .onFailure { toast(it.message ?: "写入失败") }
+                        }
+                    },
+                )
+            }
+        }
+
+        SystemGroup.NotificationsPush -> {
+            SectionBlock("状态栏与系统通知", topPadding = firstTopPadding) {
+                SettingToggleRow(
+                    title = "隐藏「开发者选项已开启」通知",
+                    badge = "保留 USB 调试 · 重启持久",
+                    checked = state.hideDevNotification,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setHideDevNotification(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "操作失败") }
+                        }
+                    },
+                    icon = YoinSymbols.VisibilityOff,
+                )
+                SettingToggleRow(
+                    title = "通知栏单色小图标 (Monochrome)",
+                    badge = if (state.shashaHookActive) {
+                        "Vector Hook 已就绪 · 实时生效"
+                    } else {
+                        "需在 Vector 勾选 ShashaPaw（系统框架）并软重启一次"
+                    },
+                    checked = state.monoNotifIcon,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setMonoNotifIcon(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "操作失败") }
+                        }
+                    },
+                    icon = YoinSymbols.Sparkle,
+                )
+            }
+            SectionBlock("FCM 与 OPPO 推送稳定性") {
+                val fcmSummary = when {
+                    push.fcmConnected && push.fcmHeartbeatSec > 0 -> "已连接 · 心跳 ${push.fcmHeartbeatSec}s"
+                    push.fcmConnected -> "已连接"
+                    else -> "未连接"
+                }
+                SettingValueRow(
+                    title = "Google FCM 长连接",
+                    value = fcmSummary,
+                    icon = YoinSymbols.Refresh,
+                    showChevron = true,
+                    onClick = {
+                        scope.launch {
+                            ShashaRepository.triggerFcmHeartbeat()
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "唤醒失败") }
+                        }
+                    },
+                )
+                SettingValueRow(
+                    title = "OPPO 原生推送 (MCS)",
+                    value = if (push.mcsAlive) "运行中" else "未运行",
+                    icon = YoinSymbols.Info,
+                )
+                if (push.fcmMaxOutageSec >= 60) {
+                    val mins = push.fcmMaxOutageSec / 60
+                    val label = if (mins >= 60) "${mins / 60} 小时 ${mins % 60} 分" else "$mins 分钟"
+                    SettingValueRow(
+                        title = "近期最长断连",
+                        value = "$label (${push.fcmOutageReason.ifBlank { "NET" }})",
+                        icon = YoinSymbols.Error,
+                    )
+                }
+                SettingToggleRow(
+                    title = "禁止睡眠待机断网",
+                    badge = "防 ColorOS 息屏切断 FCM 网络 · 保留 GMS/MCS 白名单",
+                    checked = !push.deepSleepNetCut,
+                    onCheckedChange = { keepAlive ->
+                        scope.launch {
+                            ShashaRepository.setDeepSleepNetCut(keepAlive)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "设置失败") }
+                        }
+                    },
+                )
+                SettingValueRow(
+                    title = "立即发送 FCM 心跳",
+                    value = "立刻唤醒",
+                    icon = YoinSymbols.Send,
+                    showChevron = true,
+                    onClick = {
+                        scope.launch {
+                            ShashaRepository.triggerFcmHeartbeat()
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "唤醒失败") }
                         }
                     },
                 )

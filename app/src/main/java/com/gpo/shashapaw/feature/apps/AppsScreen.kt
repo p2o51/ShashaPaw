@@ -494,6 +494,19 @@ private fun AppPolicyPanel(
                 },
                 icon = YoinSymbols.Memory,
             )
+            SettingToggleRow(
+                title = "免 Doze 延迟 (FCM 加白)",
+                badge = "防止息屏推迟 NORMAL 优先级推送",
+                checked = app.dozeWhitelisted,
+                onCheckedChange = { v ->
+                    scope.launch {
+                        ShashaRepository.setAppDozeWhitelist(app.packageName, v)
+                            .onSuccess { toast(it) }
+                            .onFailure { toast(it.message ?: "设置失败") }
+                    }
+                },
+                icon = YoinSymbols.Send,
+            )
             if (hideRootEnabled) {
                 SettingToggleRow(
                     title = "隐藏 Root",

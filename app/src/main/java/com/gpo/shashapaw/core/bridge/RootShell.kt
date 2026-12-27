@@ -22,7 +22,9 @@ data class ShellResult(
 object RootShell {
     suspend fun exec(script: String, timeoutSec: Long = 12L): ShellResult = withContext(Dispatchers.IO) {
         runCatching {
-            val process = ProcessBuilder("su").start()
+            // `-mm` enters the global mount namespace so Android app data isolation
+            // does not hide other apps' /data/user_de/0/* or system bind-mounts.
+            val process = ProcessBuilder("su", "-mm").start()
             process.outputStream.use { out ->
                 out.write(script.toByteArray(StandardCharsets.UTF_8))
                 if (!script.endsWith("\n")) out.write('\n'.code)

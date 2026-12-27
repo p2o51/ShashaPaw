@@ -21,12 +21,25 @@ enum class RefreshTier(val code: Int, val label: String, val shortLabel: String)
 
 enum class SystemGroup(val title: String, val summary: String) {
     Launcher("桌面与负一屏", "Discover、网格与小组件"),
+    NotificationsPush("通知与推送", "开发者通知、单色图标与 FCM 稳定"),
     GoogleGlobal("Google 与国行解除", "画圈搜索、语音与国际版标记"),
     Purify("净化与去广告", "系统广告、OAID 与小额贷禁用"),
     DefaultApps("默认应用接管", "浏览器、Play 与文件选择器"),
     BackgroundSecurity("后台与隐私", "推送唤醒、隐藏 Root 与免密"),
     LocaleBackup("国际化与入口", "系统设置入口与韩语补全"),
 }
+
+data class PushHealthState(
+    val fcmConnected: Boolean = false,
+    val fcmEndpoint: String = "",
+    val fcmHeartbeatSec: Int = 0,
+    val fcmMaxOutageSec: Int = 0,
+    val fcmOutageReason: String = "",
+    val mcsAlive: Boolean = false,
+    val deepSleepNetCut: Boolean = false,
+    val gmsDozeWhitelisted: Boolean = false,
+    val dozeWhitelistedPkgs: Set<String> = emptySet(),
+)
 
 enum class CleanCategory(val title: String, val summary: String) {
     Ads(
@@ -119,6 +132,9 @@ data class SystemConfigState(
     val trustedWifiUnlock: Boolean = false,
     val settingsEntry: Boolean = false,
     val koreanOverlay: Boolean = false,
+    val hideDevNotification: Boolean = false,
+    val monoNotifIcon: Boolean = false,
+    val shashaHookActive: Boolean = false,
 )
 
 data class HardwareConfigState(
@@ -146,9 +162,10 @@ data class AppPolicyEntry(
     val keepAlive: Boolean = false,
     val hideRoot: Boolean = false,
     val penLowLatency: Boolean = false,
+    val dozeWhitelisted: Boolean = false,
 ) {
     val isCustomized: Boolean
-        get() = refreshTier != RefreshTier.Auto || keepAlive || hideRoot || penLowLatency
+        get() = refreshTier != RefreshTier.Auto || keepAlive || hideRoot || penLowLatency || dozeWhitelisted
 }
 
 data class AppNotificationDiag(
