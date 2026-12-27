@@ -462,13 +462,15 @@ SHASHAEOF
         val swVal = if (keepNetworkAlive) "0" else "1"
         val allowVal = if (keepNetworkAlive) "false" else "true"
         val cmd = """
-            FILE="/data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml"
-            if [ -f "${'$'}FILE" ]; then
-              sed -i 's/name="deepsleep_network_switch" value="[0-9]*"/name="deepsleep_network_switch" value="$swVal"/' "${'$'}FILE"
-              sed -i 's/name="deep_sleep_is_disable_net_allowed" value="[a-z]*"/name="deep_sleep_is_disable_net_allowed" value="$allowVal"/' "${'$'}FILE"
-              chown system:system "${'$'}FILE"
-              chmod 660 "${'$'}FILE"
-            fi
+            su -mm -c '
+              FILE="/data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml"
+              if [ -f "${'$'}FILE" ]; then
+                sed -i "s/name=\"deepsleep_network_switch\" value=\"[0-9]*\"/name=\"deepsleep_network_switch\" value=\"$swVal\"/" "${'$'}FILE"
+                sed -i "s/name=\"deep_sleep_is_disable_net_allowed\" value=\"[a-z]*\"/name=\"deep_sleep_is_disable_net_allowed\" value=\"$allowVal\"/" "${'$'}FILE"
+                chown system:system "${'$'}FILE"
+                chmod 660 "${'$'}FILE"
+              fi
+            '
             settings put global wifi_sleep_policy 2
             settings put system oplus_deepsleep_network_type 0
             dumpsys deviceidle whitelist +com.google.android.gms >/dev/null 2>&1 || true
@@ -871,7 +873,7 @@ SHASHAEOF
         pidof com.heytap.mcs >/dev/null 2>&1 && MCS_ON=1
         echo "MCS_ALIVE=$MCS_ON"
         DS_NET=0
-        grep -q 'name="deepsleep_network_switch" value="1"' /data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml 2>/dev/null && DS_NET=1
+        su -mm -c 'grep -q "name=\"deepsleep_network_switch\" value=\"1\"" /data/user_de/0/com.oplus.battery/shared_prefs/DeepSleepSharepref.xml 2>/dev/null' && DS_NET=1
         echo "DEEPSLEEP_NET=$DS_NET"
         GCM_DUMP=$(dumpsys activity service com.google.android.gms/.gcm.GcmService 2>/dev/null)
         echo "FCM_CONN=$(printf '%s\n' "$GCM_DUMP" | grep -m1 'connected=' | tr '\r\n' '  ')"
