@@ -4,6 +4,7 @@ package com.gpo.shashapaw.hook;
 import android.app.Notification;
 import android.content.Context;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.util.Log;
 import android.widget.ImageView;
 import io.github.libxposed.api.XposedInterface;
@@ -17,6 +18,7 @@ import java.lang.reflect.Method;
  * - `system` (`system_server`):
  *   Skips ColorOS OplusNotificationFixHelper.fixSmallIcon when `persist.shashapaw.mono_notif_icon=1`
  *   so apps keep their native Android monochrome smallIcon instead of colored launcher icons.
+ *   Packages covered by {@link ChineseMonoIcons} get a built-in monochrome smallIcon instead.
  * - `com.android.systemui`:
  *   Hooks OplusNotificationIconStatusBarHelperImpl.oplusShouldShowIcon when
  *   `persist.shashapaw.hide_color_sb_icon=1`, hiding status-bar icons whose rendered smallIcon
@@ -25,11 +27,13 @@ import java.lang.reflect.Method;
 public final class ShashaModuleEntry extends XposedModule {
     private static final String PROP_MONO_ICON = "persist.shashapaw.mono_notif_icon";
     private static final String PROP_HIDE_COLOR_SB = "persist.shashapaw.hide_color_sb_icon";
+    private static final String EXTRA_OPLUS_USE_APP_ICON = "oplus_smallicon_use_app_icon";
     private static final String PKG_SYSTEMUI = "com.android.systemui";
 
     private volatile boolean systemInstalled;
     private volatile boolean sysuiInstalled;
     private volatile Method sysPropGet;
+    private volatile Method setSmallIcon;
     private volatile Method contrastGetInstance;
     private volatile Method contrastIsGrayscale;
 
@@ -93,10 +97,20 @@ public final class ShashaModuleEntry extends XposedModule {
                 deoptimize(target);
             } catch (Throwable ignored) {
             }
+            final boolean hasPkgArg = target.getParameterCount() >= 2
+                    && target.getParameterTypes()[1] == String.class;
+            if (!hasPkgArg) {
+                log(Log.WARN, null, "ShashaPaw: fixSmallIcon has no package arg, built-in icons off");
+            }
             hook(target)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         if ("1".equals(readProp(PROP_MONO_ICON))) {
+                            if (hasPkgArg) {
+                                Notification n = (Notification) chain.getArg(0);
+                                String pkg = (String) chain.getArg(1);
+                                applyBuiltInIcon(n, pkg);
+                            }
                             return null;
                         }
                         return chain.proceed();
@@ -104,6 +118,25 @@ public final class ShashaModuleEntry extends XposedModule {
             log(Log.INFO, null, "ShashaPaw: monochrome notification icon hook ready");
         } catch (Throwable t) {
             log(Log.ERROR, null, "ShashaPaw: monochrome hook failed", t);
+        }
+    }
+
+    /** Never throws: on failure the app's own smallIcon is kept, still skipping the ColorOS fix. */
+    private void applyBuiltInIcon(Notification n, String pkg) {
+        if (n == null || !ChineseMonoIcons.hasIcon(pkg)) return;
+        try {
+            Icon icon = ChineseMonoIcons.getIcon(pkg);
+            if (icon == null) return;
+            Method m = setSmallIcon;
+            if (m == null) {
+                // Notification.setSmallIcon(Icon) is @hide.
+                m = Notification.class.getMethod("setSmallIcon", Icon.class);
+                setSmallIcon = m;
+            }
+            m.invoke(n, icon);
+            if (n.extras != null) n.extras.remove(EXTRA_OPLUS_USE_APP_ICON);
+        } catch (Throwable t) {
+            log(Log.WARN, null, "ShashaPaw: built-in icon failed for " + pkg, t);
         }
     }
 

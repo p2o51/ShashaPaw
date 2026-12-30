@@ -1,2 +1,3 @@
-# Glance persists widget class names across process starts and app upgrades.
--keepnames class com.gpo.cronpaw.widget.* extends androidx.glance.appwidget.GlanceAppWidget
+# Keep Vector / libxposed entry point and built-in monochrome icon table in minified builds.
+-keep class com.gpo.shashapaw.hook.** { *; }
+-dontwarn io.github.libxposed.**
