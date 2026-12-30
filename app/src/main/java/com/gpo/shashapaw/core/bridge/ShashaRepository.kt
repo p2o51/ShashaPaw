@@ -193,7 +193,9 @@ object ShashaRepository {
             koreanOverlay = props["persist.spectrum.searchbox"] == "1",
             hideDevNotification = meta["DEV_NOTIF_HIDDEN"] == "1",
             monoNotifIcon = meta["MONO_ICON"] == "1",
+            hideColorSbIcon = meta["HIDE_COLOR_SB"] == "1",
             shashaHookActive = meta["SHASHA_HOOK"] == "1",
+            shashaSysuiHookActive = meta["SHASHA_SYSUI_HOOK"] == "1",
         )
 
         val dozePkgs = sections["DOZE_WL"].orEmpty()
@@ -452,6 +454,25 @@ SHASHAEOF
                 enabled && active -> "已开启通知栏单色小图标（新通知实时生效）"
                 enabled -> "已开启开关：请在 Vector 勾选 ShashaPaw（系统框架）并软重启一次"
                 else -> "已恢复 ColorOS 彩色通知图标"
+            },
+        )
+    }
+
+    suspend fun setHideColorSbIcon(enabled: Boolean): Result<String> {
+        val old = _system.value.hideColorSbIcon
+        _system.update { it.copy(hideColorSbIcon = enabled) }
+        val v = if (enabled) "1" else "0"
+        val res = RootShell.exec("setprop persist.shashapaw.hide_color_sb_icon $v")
+        if (!res.ok) {
+            _system.update { it.copy(hideColorSbIcon = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "设置失败" }))
+        }
+        val active = _system.value.shashaSysuiHookActive
+        return Result.success(
+            when {
+                enabled && active -> "已开启：未适配单色的彩色通知图标将不在状态栏显示"
+                enabled -> "已开启开关：请在 Vector 为 ShashaPaw 勾选「系统界面」并软重启一次"
+                else -> "已恢复在状态栏显示彩色通知图标"
             },
         )
     }
@@ -860,7 +881,13 @@ SHASHAEOF
           SHASHA_H=1
         fi
         echo "SHASHA_HOOK=$SHASHA_H"
+        SHASHA_SU=0
+        if [ -n "$LATEST" ] && grep -q 'ShashaPaw: hide colored statusbar icon hook ready' "$LATEST" 2>/dev/null; then
+          SHASHA_SU=1
+        fi
+        echo "SHASHA_SYSUI_HOOK=$SHASHA_SU"
         echo "MONO_ICON=$(getprop persist.shashapaw.mono_notif_icon)"
+        echo "HIDE_COLOR_SB=$(getprop persist.shashapaw.hide_color_sb_icon)"
         DEV_HIDDEN=0
         if [ -f /data/adb/post-fs-data.d/shashapaw_hide_dev_notif.sh ]; then
           DEV_HIDDEN=1

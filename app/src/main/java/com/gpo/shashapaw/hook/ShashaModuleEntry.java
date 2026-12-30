@@ -2,24 +2,36 @@
 package com.gpo.shashapaw.hook;
 
 import android.app.Notification;
+import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.util.Log;
+import android.widget.ImageView;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 
 /**
  * Lightweight Vector / libxposed-102 entry for ShashaPaw.
- * Scope: system_server (android) only — does not overlap with Spectrum's hooks.
  *
- * Currently provides:
- * - Monochrome status-bar notification icons (`persist.shashapaw.mono_notif_icon=1`):
- *   skips ColorOS OplusNotificationFixHelper.fixSmallIcon so third-party apps keep their
- *   native Android monochrome smallIcon instead of being replaced with colored launcher icons.
+ * Scopes:
+ * - `system` (`system_server`):
+ *   Skips ColorOS OplusNotificationFixHelper.fixSmallIcon when `persist.shashapaw.mono_notif_icon=1`
+ *   so apps keep their native Android monochrome smallIcon instead of colored launcher icons.
+ * - `com.android.systemui`:
+ *   Hooks OplusNotificationIconStatusBarHelperImpl.oplusShouldShowIcon when
+ *   `persist.shashapaw.hide_color_sb_icon=1`, hiding status-bar icons whose rendered smallIcon
+ *   is still non-grayscale (colored), while keeping the notification intact in the shade.
  */
 public final class ShashaModuleEntry extends XposedModule {
     private static final String PROP_MONO_ICON = "persist.shashapaw.mono_notif_icon";
-    private volatile boolean installed;
+    private static final String PROP_HIDE_COLOR_SB = "persist.shashapaw.hide_color_sb_icon";
+    private static final String PKG_SYSTEMUI = "com.android.systemui";
+
+    private volatile boolean systemInstalled;
+    private volatile boolean sysuiInstalled;
     private volatile Method sysPropGet;
+    private volatile Method contrastGetInstance;
+    private volatile Method contrastIsGrayscale;
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -33,14 +45,21 @@ public final class ShashaModuleEntry extends XposedModule {
         installSystem(param.getClassLoader());
     }
 
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        if (PKG_SYSTEMUI.equals(param.getPackageName()) && param.isFirstPackage()) {
+            installSystemUi(param.getClassLoader());
+        }
+    }
+
     private synchronized void installSystem(ClassLoader cl) {
-        if (installed || cl == null) return;
+        if (systemInstalled || cl == null) return;
         try {
             cl.loadClass("com.android.server.SystemServer");
         } catch (Throwable ignored) {
             return;
         }
-        installed = true;
+        systemInstalled = true;
         try {
             Class<?> helper = Class.forName(
                     "com.android.server.notification.OplusNotificationFixHelper",
@@ -85,6 +104,89 @@ public final class ShashaModuleEntry extends XposedModule {
             log(Log.INFO, null, "ShashaPaw: monochrome notification icon hook ready");
         } catch (Throwable t) {
             log(Log.ERROR, null, "ShashaPaw: monochrome hook failed", t);
+        }
+    }
+
+    private synchronized void installSystemUi(ClassLoader cl) {
+        if (sysuiInstalled || cl == null) return;
+        sysuiInstalled = true;
+        try {
+            Class<?> helperCls = Class.forName(
+                    "com.oplus.systemui.statusbar.notification.OplusNotificationIconStatusBarHelperImpl",
+                    false,
+                    cl
+            );
+            Method target = null;
+            for (Method m : helperCls.getDeclaredMethods()) {
+                if ("oplusShouldShowIcon".equals(m.getName()) && m.getParameterCount() == 1) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                log(Log.WARN, null, "ShashaPaw: oplusShouldShowIcon not found");
+                return;
+            }
+            try {
+                deoptimize(target);
+            } catch (Throwable ignored) {
+            }
+            final ClassLoader sysuiCl = cl;
+            hook(target)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object orig = chain.proceed();
+                        if (!Boolean.TRUE.equals(orig)) return orig;
+                        if (!"1".equals(readProp(PROP_HIDE_COLOR_SB))) return orig;
+                        Object entry = chain.getArg(0);
+                        if (entry != null && isColoredStatusBarIcon(entry, sysuiCl)) {
+                            return Boolean.FALSE;
+                        }
+                        return orig;
+                    });
+            log(Log.INFO, null, "ShashaPaw: hide colored statusbar icon hook ready");
+        } catch (Throwable t) {
+            log(Log.ERROR, null, "ShashaPaw: sysui hook failed", t);
+        }
+    }
+
+    private boolean isColoredStatusBarIcon(Object entry, ClassLoader cl) {
+        try {
+            Method getIcons = entry.getClass().getMethod("getIcons");
+            Object iconPack = getIcons.invoke(entry);
+            if (iconPack == null) return false;
+            Method getSbIcon = iconPack.getClass().getMethod("getStatusBarIcon");
+            Object iconView = getSbIcon.invoke(iconPack);
+            if (!(iconView instanceof ImageView)) return false;
+            ImageView iv = (ImageView) iconView;
+            Drawable drawable = iv.getDrawable();
+            if (drawable == null) return false;
+            Context ctx = iv.getContext();
+            if (ctx == null) return false;
+            Object util = getContrastUtil(ctx, cl);
+            if (util == null || contrastIsGrayscale == null) return false;
+            Object isGray = contrastIsGrayscale.invoke(util, drawable);
+            return Boolean.FALSE.equals(isGray);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private Object getContrastUtil(Context ctx, ClassLoader cl) {
+        try {
+            if (contrastGetInstance == null || contrastIsGrayscale == null) {
+                Class<?> utilCls;
+                try {
+                    utilCls = Class.forName("com.oplus.systemui.utils.OplusContrastColorUtil", false, cl);
+                } catch (Throwable ignored) {
+                    utilCls = Class.forName("com.android.internal.util.ContrastColorUtil", false, cl);
+                }
+                contrastGetInstance = utilCls.getMethod("getInstance", Context.class);
+                contrastIsGrayscale = utilCls.getMethod("isGrayscaleIcon", Drawable.class);
+            }
+            return contrastGetInstance.invoke(null, ctx);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

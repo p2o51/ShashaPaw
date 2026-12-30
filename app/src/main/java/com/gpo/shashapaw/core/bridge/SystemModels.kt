@@ -134,7 +134,9 @@ data class SystemConfigState(
     val koreanOverlay: Boolean = false,
     val hideDevNotification: Boolean = false,
     val monoNotifIcon: Boolean = false,
+    val hideColorSbIcon: Boolean = false,
     val shashaHookActive: Boolean = false,
+    val shashaSysuiHookActive: Boolean = false,
 )
 
 data class HardwareConfigState(

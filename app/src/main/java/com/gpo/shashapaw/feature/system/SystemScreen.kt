@@ -340,6 +340,23 @@ private fun SystemGroupDetail(
                     },
                     icon = YoinSymbols.Sparkle,
                 )
+                SettingToggleRow(
+                    title = "隐藏未适配单色的彩色状态栏图标",
+                    badge = if (state.shashaSysuiHookActive) {
+                        "仅隐藏顶栏彩色图标 · 下拉通知正常保留"
+                    } else {
+                        "需在 Vector 勾选「系统界面」并软重启一次"
+                    },
+                    checked = state.hideColorSbIcon,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setHideColorSbIcon(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "操作失败") }
+                        }
+                    },
+                    icon = YoinSymbols.VisibilityOff,
+                )
             }
             SectionBlock("FCM 与 OPPO 推送稳定性") {
                 val fcmSummary = when {
