@@ -167,6 +167,19 @@ object ShashaRepository {
             loading = false,
         )
 
+        val dozePkgs = sections["DOZE_WL"].orEmpty()
+            .lineSequence()
+            .mapNotNull { line ->
+                val parts = line.trim().split(',')
+                parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+            }
+            .toSet()
+
+        val chromeKeep = props["persist.spectrum.keep.com.android.chrome"] == "1"
+        val webViewKeep = props["persist.spectrum.keep.com.google.android.webview"] == "1"
+        val chromeDoze = "com.android.chrome" in dozePkgs
+        val webViewDoze = "com.google.android.webview" in dozePkgs
+
         _system.value = SystemConfigState(
             leftPage = leftPage,
             panelWidgets = props["persist.spectrum.widgets"] == "1",
@@ -196,15 +209,13 @@ object ShashaRepository {
             hideColorSbIcon = meta["HIDE_COLOR_SB"] == "1",
             shashaHookActive = meta["SHASHA_HOOK"] == "1",
             shashaSysuiHookActive = meta["SHASHA_SYSUI_HOOK"] == "1",
+            browserWebViewKeepAlive = chromeKeep && webViewKeep && chromeDoze && webViewDoze,
+            cnFallbackDnsFixed = meta["CN_DNS_FIXED"] == "1",
+            privateDnsMode = meta["PRIV_DNS_MODE"].orEmpty().takeIf { it.isNotBlank() && it != "null" } ?: "off",
+            privateDnsHost = meta["PRIV_DNS_HOST"].orEmpty().takeIf { it.isNotBlank() && it != "null" } ?: "",
+            hansDropCount = meta["HANS_DROP"]?.toLongOrNull() ?: 0L,
+            aaaaRejectCount = meta["AAAA_REJ"]?.toLongOrNull() ?: 0L,
         )
-
-        val dozePkgs = sections["DOZE_WL"].orEmpty()
-            .lineSequence()
-            .mapNotNull { line ->
-                val parts = line.trim().split(',')
-                parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-            }
-            .toSet()
 
         val fcmLine = meta["FCM_CONN"].orEmpty()
         val fcmConnected = fcmLine.contains("mtalk.google.com") || meta["FCM_CLIENT_OK"] == "true"
@@ -474,6 +485,110 @@ SHASHAEOF
                 enabled -> "已开启开关：请在 Vector 为 ShashaPaw 勾选「系统界面」并软重启一次"
                 else -> "已恢复在状态栏显示彩色通知图标"
             },
+        )
+    }
+
+    suspend fun setBrowserWebViewKeepAlive(enabled: Boolean): Result<String> {
+        val old = _system.value.browserWebViewKeepAlive
+        _system.update { it.copy(browserWebViewKeepAlive = enabled) }
+        val cmd = if (enabled) {
+            """
+                setprop persist.spectrum.keep.com.android.chrome 1
+                setprop persist.spectrum.keep.com.google.android.webview 1
+                dumpsys deviceidle whitelist +com.android.chrome >/dev/null 2>&1 || true
+                dumpsys deviceidle whitelist +com.google.android.webview >/dev/null 2>&1 || true
+                cmd appops set com.android.chrome RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                cmd appops set com.android.chrome RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                am set-standby-bucket com.android.chrome active >/dev/null 2>&1 || true
+            """.trimIndent()
+        } else {
+            """
+                setprop persist.spectrum.keep.com.android.chrome ''
+                setprop persist.spectrum.keep.com.google.android.webview ''
+                dumpsys deviceidle whitelist -com.android.chrome >/dev/null 2>&1 || true
+                dumpsys deviceidle whitelist -com.google.android.webview >/dev/null 2>&1 || true
+            """.trimIndent()
+        }
+        val res = RootShell.exec(cmd, timeoutSec = 15L)
+        if (!res.ok) {
+            _system.update { it.copy(browserWebViewKeepAlive = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "设置失败" }))
+        }
+        return Result.success(
+            if (enabled) "已为 Chrome 与 WebView 免除 HANS 墓碑断网（即时生效）"
+            else "已恢复系统默认 Chrome 与 WebView 后台策略",
+        )
+    }
+
+    suspend fun setCnFallbackDnsFixed(fix: Boolean): Result<String> {
+        val old = _system.value.cnFallbackDnsFixed
+        _system.update { it.copy(cnFallbackDnsFixed = fix) }
+        val cmd = if (fix) {
+            $$"""
+                SRC="/my_region/etc/wifi_network_config.xml"
+                DST="/data/adb/shashapaw/wifi_network_config.xml"
+                if [ -f "$SRC" ]; then
+                  mkdir -p /data/adb/shashapaw /data/adb/post-fs-data.d
+                  sed -e 's/114\.114\.114\.114/1.1.1.1/g' \
+                      -e 's/180\.76\.76\.76,223\.5\.5\.5/8.8.8.8,1.0.0.1/g' \
+                      "$SRC" > "$DST"
+                  chmod 644 "$DST"
+                  chcon --reference="$SRC" "$DST" 2>/dev/null || chcon u:object_r:system_file:s0 "$DST" 2>/dev/null
+                  grep -q "$SRC" /proc/mounts 2>/dev/null || mount --bind "$DST" "$SRC" 2>/dev/null || true
+                  cat <<'SHASHAEOF' > /data/adb/post-fs-data.d/shashapaw_fix_cn_dns.sh
+#!/system/bin/sh
+SRC="/data/adb/shashapaw/wifi_network_config.xml"
+DST="/my_region/etc/wifi_network_config.xml"
+if [ -f "$SRC" ] && [ -f "$DST" ]; then
+  chcon --reference="$DST" "$SRC" 2>/dev/null || true
+  mount --bind "$SRC" "$DST"
+fi
+SHASHAEOF
+                  chmod 755 /data/adb/post-fs-data.d/shashapaw_fix_cn_dns.sh
+                fi
+            """.trimIndent()
+        } else {
+            """
+                rm -f /data/adb/post-fs-data.d/shashapaw_fix_cn_dns.sh /data/adb/shashapaw/wifi_network_config.xml
+                umount /my_region/etc/wifi_network_config.xml >/dev/null 2>&1 || true
+            """.trimIndent()
+        }
+        val res = RootShell.exec(cmd, timeoutSec = 15L)
+        if (!res.ok) {
+            _system.update { it.copy(cnFallbackDnsFixed = old) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "操作失败" }))
+        }
+        return Result.success(
+            if (fix) "已替换国行 114.114.114.114 备用 DNS 为 1.1.1.1 / 8.8.8.8（重启后持久生效）"
+            else "已恢复系统默认 wifi_network_config.xml",
+        )
+    }
+
+    suspend fun setPrivateDnsGoogle(enabled: Boolean): Result<String> {
+        val oldMode = _system.value.privateDnsMode
+        val oldHost = _system.value.privateDnsHost
+        _system.update {
+            it.copy(
+                privateDnsMode = if (enabled) "hostname" else "off",
+                privateDnsHost = if (enabled) "dns.google" else oldHost,
+            )
+        }
+        val cmd = if (enabled) {
+            """
+                settings put global private_dns_mode hostname
+                settings put global private_dns_specifier dns.google
+            """.trimIndent()
+        } else {
+            "settings put global private_dns_mode off"
+        }
+        val res = RootShell.exec(cmd)
+        if (!res.ok) {
+            _system.update { it.copy(privateDnsMode = oldMode, privateDnsHost = oldHost) }
+            return Result.failure(IllegalStateException(res.stderr.ifBlank { "私人 DNS 设置失败" }))
+        }
+        return Result.success(
+            if (enabled) "已开启加密私人 DNS（dns.google · 自动走 DoH/DoT）"
+            else "已关闭私人 DNS（需连门户认证 Wi-Fi 时可保持关闭）",
         )
     }
 
@@ -896,6 +1011,13 @@ SHASHAEOF
           echo "$DEV_Q" | grep -q 'send_developer_mode_notification' || DEV_HIDDEN=1
         fi
         echo "DEV_NOTIF_HIDDEN=$DEV_HIDDEN"
+        CN_DNS=0
+        [ -f /data/adb/post-fs-data.d/shashapaw_fix_cn_dns.sh ] && CN_DNS=1
+        echo "CN_DNS_FIXED=$CN_DNS"
+        echo "PRIV_DNS_MODE=$(settings get global private_dns_mode 2>/dev/null)"
+        echo "PRIV_DNS_HOST=$(settings get global private_dns_specifier 2>/dev/null)"
+        echo "HANS_DROP=$(iptables -xnvL oplus_fw_OUTPUT 2>/dev/null | awk '/prog_oplus-netd_skfilter_egress_hans/ {print $1; exit}')"
+        echo "AAAA_REJ=$(iptables -xnvL OUTPUT 2>/dev/null | awk '/001c0001/ {print $1; exit}')"
         MCS_ON=0
         pidof com.heytap.mcs >/dev/null 2>&1 && MCS_ON=1
         echo "MCS_ALIVE=$MCS_ON"

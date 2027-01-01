@@ -628,6 +628,65 @@ private fun SystemGroupDetail(
                     icon = YoinSymbols.Folder,
                 )
             }
+            SectionBlock("浏览器与 WebView 防断网") {
+                SettingToggleRow(
+                    title = "Chrome / WebView 免墓碑断网",
+                    badge = "防 ColorOS HANS BPF 丢包与后台断网 · 与自带浏览器同待遇",
+                    checked = state.browserWebViewKeepAlive,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setBrowserWebViewKeepAlive(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "设置失败") }
+                        }
+                    },
+                    icon = YoinSymbols.Sparkle,
+                )
+                SettingToggleRow(
+                    title = "移除国行 114.114.114.114 备用 DNS",
+                    badge = "替换 wifi_network_config.xml 为 1.1.1.1 / 8.8.8.8（重启持久）",
+                    checked = state.cnFallbackDnsFixed,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setCnFallbackDnsFixed(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "操作失败") }
+                        }
+                    },
+                    icon = YoinSymbols.Refresh,
+                )
+                val privateDnsOn = state.privateDnsMode == "hostname" && state.privateDnsHost.isNotBlank()
+                SettingToggleRow(
+                    title = "加密私人 DNS（dns.google）",
+                    badge = if (privateDnsOn) {
+                        "当前：${state.privateDnsHost} · 绕过 114 DNS 与 UDP:53 拦截"
+                    } else {
+                        "走 DoH / DoT 加密解析 · 连门户认证 Wi-Fi 时可随时关闭"
+                    },
+                    checked = privateDnsOn,
+                    onCheckedChange = { v ->
+                        scope.launch {
+                            ShashaRepository.setPrivateDnsGoogle(v)
+                                .onSuccess { toast(it) }
+                                .onFailure { toast(it.message ?: "设置失败") }
+                        }
+                    },
+                    icon = YoinSymbols.Settings,
+                )
+                SettingValueRow(
+                    title = "实时网络拦截计数",
+                    value = "HANS 丢包 ${state.hansDropCount} · AAAA 拦截 ${state.aaaaRejectCount}",
+                    icon = YoinSymbols.Info,
+                    showChevron = true,
+                    onClick = {
+                        scope.launch {
+                            ShashaRepository.refreshAll(context)
+                                .onSuccess { toast("已刷新实时网络诊断") }
+                                .onFailure { toast(it.message ?: "刷新失败") }
+                        }
+                    },
+                )
+            }
         }
 
         SystemGroup.BackgroundSecurity -> {

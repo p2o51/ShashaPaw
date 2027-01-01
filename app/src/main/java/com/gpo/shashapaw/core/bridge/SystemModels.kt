@@ -24,7 +24,7 @@ enum class SystemGroup(val title: String, val summary: String) {
     NotificationsPush("通知与推送", "开发者通知、单色图标与 FCM 稳定"),
     GoogleGlobal("Google 与国行解除", "画圈搜索、语音与国际版标记"),
     Purify("净化与去广告", "系统广告、OAID 与小额贷禁用"),
-    DefaultApps("默认应用接管", "浏览器、Play 与文件选择器"),
+    DefaultApps("默认应用接管", "浏览器、WebView 防断网与 Play"),
     BackgroundSecurity("后台与隐私", "推送唤醒、隐藏 Root 与免密"),
     LocaleBackup("国际化与入口", "系统设置入口与韩语补全"),
 }
@@ -137,6 +137,12 @@ data class SystemConfigState(
     val hideColorSbIcon: Boolean = false,
     val shashaHookActive: Boolean = false,
     val shashaSysuiHookActive: Boolean = false,
+    val browserWebViewKeepAlive: Boolean = false,
+    val cnFallbackDnsFixed: Boolean = false,
+    val privateDnsMode: String = "off",
+    val privateDnsHost: String = "",
+    val hansDropCount: Long = 0L,
+    val aaaaRejectCount: Long = 0L,
 )
 
 data class HardwareConfigState(
