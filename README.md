@@ -11,7 +11,7 @@ OPPO Pad Mini（`OPD2515` / ColorOS 17）专属系统控制中心，以 **Jetpac
 - **概览与快捷控制**：实时检测机型、系统版本、KernelSU 版本、Widevine 安全级别、Google Discover 负一屏状态与已挂载的专属 KernelSU 模块，支持安全软重启与桌面快速重启。
 - **通知与推送加固**：
   - **隐藏「开发者选项已开启」通知**：移除 ColorOS `com.android.systemui.send_developer_mode_notification` 特性开关并持久化到 KernelSU `post-fs-data.d`，立即隐藏且重启不复现，同时完整保留开发者选项与 USB 调试。
-  - **通知栏单色小图标 (Monochrome)**：内置轻量 Vector (`libxposed` API 102) 模块（作用域为 `system` 与 `com.android.systemui`，不与 Spectrum 冲突），拦截 ColorOS `OplusNotificationFixHelper.fixSmallIcon` 强替彩色图标行为，内置 63 个常见中国 App 包名（52 套单色矢量图标）自动适配，并支持在顶栏状态栏自动隐藏未适配的彩色通知图标（下拉通知栏正常保留），开启后开关实时生效。
+  - **通知栏单色小图标 (Monochrome)**：内置轻量 Vector (`libxposed` API 102) 模块（作用域为 `system` 与 `com.android.systemui`，不与 Spectrum 冲突），拦截 ColorOS `OplusNotificationFixHelper.fixSmallIcon` 强替彩色图标行为，内置 67 个常见中国 App 包名（54 套单色矢量图标）自动适配，并支持在顶栏状态栏自动隐藏未适配的彩色通知图标（下拉通知栏正常保留），开启后开关实时生效。
   - **FCM 与 OPPO 推送稳定性**：实时监测 `GcmService` 长连接、心跳周期、历史断连时长与 OPPO 原生推送（`com.heytap.mcs`），支持一键关闭 ColorOS「睡眠待机断网」（防夜间 FCM 掉线）、一键发送 FCM 心跳唤醒，以及在应用策略中为指定应用单独加白 Doze。
 - **净化与去广告（全部可逆）**：
   - **一键关闭系统广告**：关闭 ColorOS 个性化广告、用户体验改进计划与 OAID 追踪，并按本机实测冻结广告与商业化推广组件（明确保留 `com.heytap.mcs` 原生推送）。
